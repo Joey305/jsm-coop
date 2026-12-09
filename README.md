@@ -311,3 +311,8 @@ For public inquiries, visit:
 **https://jsmcoop.com**
 
 For book, publishing, or JSM Cooperative inquiries, use the contact options provided on the website.
+
+
+## MemoVela cookbook collection
+
+The public cookbook collection lives at `/books/`. Update `COOKBOOKS` in `cookbooks.py` to add a title or replace its `None` print-edition URLs when retailer links are ready. Each title specifies its own detail template, so future books can have content appropriate to that book. Add cover and recipe artwork under `static/images/cookbooks/`.

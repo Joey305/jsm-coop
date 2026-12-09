@@ -1,3 +1,4 @@
+from cookbooks import COOKBOOKS
 import os
 import re
 import json
@@ -151,6 +152,7 @@ app.config["INSTAGRAM_URL"] = os.getenv("INSTAGRAM_URL", "https://www.instagram.
 NAV_ITEMS = [
     ("Home", "home"),
     ("Signed Book", "book_signed"),
+    ("Cookbooks", "cookbook_catalog"),
     ("Newsletter", "newsletter_page"),
     ("Blogs", "blogs"),
     ("Our Team", "team"),
@@ -790,6 +792,8 @@ def public_sitemap_routes():
         ("home", {}),
         ("about", {}),
         ("book", {}),
+        ("cookbook_catalog", {}),
+        *[("cookbook_detail", {"slug": book["slug"]}) for book in COOKBOOKS],
         ("blogs", {}),
         ("a_coruna_things_to_do", {}),
         ("a_coruna_literary_walking_tour", {}),
@@ -3363,6 +3367,19 @@ def book():
         meta=page_meta,
         structured_data=schemas,
     )
+
+
+@app.route("/books/")
+def cookbook_catalog():
+    return render_public_template("cookbook_catalog.html", "cookbook_catalog", books=COOKBOOKS, site_label="JSM Cooperative", site_kind="jsm", meta={"title": "Cookbook Collection | JSM Cooperative", "description": "Explore the MemoVela cookbook collection, published by JSM Cooperative in collaboration with Mindful Diabetes Inc."})
+
+
+@app.route("/books/<slug>/")
+def cookbook_detail(slug):
+    item = next((book for book in COOKBOOKS if book["slug"] == slug), None)
+    if not item:
+        abort(404)
+    return render_public_template(item["template"], "cookbook_detail", book=item, site_label="JSM Cooperative", site_kind="jsm", meta={"title": f"{item['title']} {item['edition']} Cookbook | JSM Cooperative", "description": item["subtitle"], "image": item["cover"]})
 
 
 @app.route("/blogs")
