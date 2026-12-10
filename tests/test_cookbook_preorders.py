@@ -75,6 +75,9 @@ def test_confirmed_capture_is_idempotent_and_shipping_reduces_on_hand(client,dat
     def fake_paypal(cfg,method,path,**kwargs):
         calls.append((method,path))
         if path=='/v2/checkout/orders':
+            items = kwargs['body']['purchase_units'][0]['items']
+            assert {item['sku'] for item in items} == {'paperback', 'hardcover'}
+            assert all(item['image_url'] == 'https://example.test/static/images/cookbooks/diabetic-diets-cover.jpg' for item in items)
             return {'id':'ORDER123','links':[{'rel':'payer-action','href':'https://www.sandbox.paypal.com/checkoutnow?token=ORDER123'}]}
         if method=='GET':
             order=store.orders(database)[0]
@@ -86,6 +89,8 @@ def test_confirmed_capture_is_idempotent_and_shipping_reduces_on_hand(client,dat
     monkeypatch.setattr(checkout,'paypal',fake_paypal)
     response=client.get('/books/diabetic-diets-2027/preorder/')
     assert response.status_code==200 and b'SANDBOX TEST' in response.data
+    assert response.data.count(b'images/cookbooks/diabetic-diets-cover.webp') == 2
+    assert client.get('/static/images/cookbooks/diabetic-diets-cover.jpg').status_code == 200
     csrf=re.search(rb'name="csrf_token" value="([^"]+)"',response.data).group(1).decode()
     response=client.post('/books/diabetic-diets-2027/preorder/',data={'csrf_token':csrf,'paperback':'1','hardcover':'1','country':'US'})
     assert response.status_code==303 and response.location.startswith('https://www.sandbox.paypal.com/')

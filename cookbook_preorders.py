@@ -73,10 +73,11 @@ def paypal(cfg, method, path, *, body=None, request_id=None):
 
 def paypal_body(order):
     items=[]
+    cover_url = current_app.config['SITE_DOMAIN'].rstrip('/') + url_for('static', filename='images/cookbooks/diabetic-diets-cover.jpg')
     for sku, title in [('paperback','Diabetic Diets 2027 Paperback'),('hardcover','Diabetic Diets 2027 Hardcover')]:
         quantity=order[sku]
         if quantity:
-            items.append({'name': title, 'sku': sku, 'quantity': str(quantity), 'category': 'PHYSICAL_GOODS',
+            items.append({'name': title, 'sku': sku, 'quantity': str(quantity), 'category': 'PHYSICAL_GOODS', 'image_url': cover_url,
                           'unit_amount': {'currency_code':'USD','value':money(store.PRICES[sku])}})
     return {
         'intent': 'CAPTURE',
