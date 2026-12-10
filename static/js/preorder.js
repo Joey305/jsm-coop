@@ -1,0 +1,18 @@
+const preorderForm = document.querySelector('[data-preorder-form]');
+if (preorderForm) {
+  const money = cents => new Intl.NumberFormat('en-US', {style:'currency', currency:'USD'}).format(cents / 100);
+  const update = () => {
+    const paper = Math.max(0, Number.parseInt(preorderForm.elements.paperback.value, 10) || 0);
+    const hard = Math.max(0, Number.parseInt(preorderForm.elements.hardcover.value, 10) || 0);
+    const subtotal = paper * 3200 + hard * 4200;
+    const us = preorderForm.elements.country.value === 'US';
+    const shipping = us ? (subtotal >= 7500 ? 0 : Number(preorderForm.dataset.usShipping)) : Number(preorderForm.dataset.caShipping) + Math.max(0, paper + hard - 1) * Number(preorderForm.dataset.caAdditional);
+    preorderForm.querySelector('[data-subtotal]').textContent = money(subtotal);
+    preorderForm.querySelector('[data-shipping]').textContent = subtotal ? money(shipping) : 'Calculated by destination';
+    preorderForm.querySelector('[data-total]').textContent = subtotal ? money(subtotal + shipping) : 'Choose quantities';
+    preorderForm.querySelector('[data-progress]').textContent = us && subtotal && subtotal < 7500 ? `You’re ${money(7500 - subtotal)} away from free U.S. shipping!` : (us && subtotal >= 7500 ? 'Your order qualifies for free U.S. shipping!' : '');
+  };
+  preorderForm.addEventListener('input', update);
+  preorderForm.addEventListener('change', update);
+  update();
+}

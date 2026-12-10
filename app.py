@@ -54,6 +54,13 @@ THROUGH_THE_LENS_SERIES = "A Coruña Through the Lens"
 app = Flask(__name__)
 app.url_map.strict_slashes = False
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-change-me")
+# Cookbook checkout is sandbox-only and disabled unless explicitly configured.
+for key in ("COOKBOOK_PREORDER_MODE", "COOKBOOK_PREORDER_DATABASE_URL", "COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID", "COOKBOOK_SANDBOX_PAYPAL_SECRET", "COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID", "COOKBOOK_US_SHIPPING_CENTS", "COOKBOOK_CA_SHIPPING_CENTS", "COOKBOOK_CA_ADDITIONAL_CENTS", "COOKBOOK_SHIPPING_WINDOW"):
+    app.config[key] = os.getenv(key, "")
+app.config["COOKBOOK_SHIPPING_WINDOW"] = os.getenv("COOKBOOK_SHIPPING_WINDOW", "January 19–31, 2027")
+from cookbook_preorders import bp as cookbook_preorders_blueprint
+app.register_blueprint(cookbook_preorders_blueprint)
+
 app.config["SITE_NAME"] = os.getenv("SITE_NAME", "JSM Cooperative Corporation")
 app.config["SITE_DOMAIN"] = os.getenv("SITE_DOMAIN", "https://jsmcoop.com")
 app.config["CONTACT_EMAIL"] = os.getenv("CONTACT_EMAIL", "books@jsmcoop.com")
