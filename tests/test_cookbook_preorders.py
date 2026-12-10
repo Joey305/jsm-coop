@@ -50,9 +50,22 @@ def test_pricing_and_shipping_rules():
     assert store.totals(1,1,'US',795,2495) == (7400,795,8195)
     assert store.totals(0,2,'US',795,2495) == (8400,0,8400)
     assert store.totals(0,2,'CA',795,2495,500) == (8400,2995,11395)
+    assert store.totals(1,1,'US',795,None,None) == (7400,795,8195)
     for items in [(0,0,'US'),(-1,0,'US'),(True,0,'US'),(1,0,'GB')]:
         with pytest.raises(ValueError):
             store.totals(*items,795,2495)
+
+
+def test_us_only_checkout_rejects_canadian_address(client, database, monkeypatch):
+    monkeypatch.setitem(site.app.config, 'COOKBOOK_CA_SHIPPING_CENTS', '')
+    monkeypatch.setitem(site.app.config, 'COOKBOOK_CA_ADDITIONAL_CENTS', '')
+    response = client.get('/books/diabetic-diets-2027/preorder/')
+    assert response.status_code == 200
+    assert b'value="CA"' not in response.data
+    csrf = re.search(rb'name="csrf_token" value="([^"]+)"', response.data).group(1).decode()
+    response = client.post('/books/diabetic-diets-2027/preorder/', data={'csrf_token': csrf, 'paperback': '1', 'hardcover': '0', 'country': 'CA'}, follow_redirects=True)
+    assert b'United States addresses only' in response.data
+    assert not store.orders(database)
 
 
 def test_reservation_limits_under_simultaneous_orders(database):

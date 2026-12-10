@@ -37,7 +37,7 @@ def settings():
 def ready(cfg):
     return (cfg['mode'] == 'sandbox' and cfg['database'].startswith(('postgres://', 'postgresql://'))
             and bool(cfg['client'] and cfg['secret'] and cfg['webhook_id'] and cfg['window'])
-            and cfg['us_shipping'] is not None and cfg['ca_shipping'] is not None and cfg['ca_additional'] is not None
+            and cfg['us_shipping'] is not None
             and current_app.secret_key and current_app.secret_key != 'dev-change-me')
 
 
@@ -146,6 +146,8 @@ def preorder():
         paperback=int(request.form.get('paperback','0'))
         hardcover=int(request.form.get('hardcover','0'))
         country=request.form.get('country','')
+        if country != 'US':
+            raise ValueError('Preorders currently ship to United States addresses only.')
         order=store.create_reservation(cfg['database'], paperback, hardcover, country, cfg['us_shipping'], cfg['ca_shipping'], cfg['window'], cfg['ca_additional'])
     except (ValueError, store.InventoryError) as exc:
         flash(str(exc),'error')

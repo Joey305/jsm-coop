@@ -58,6 +58,7 @@ app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-change-me")
 for key in ("COOKBOOK_PREORDER_MODE", "COOKBOOK_PREORDER_DATABASE_URL", "COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID", "COOKBOOK_SANDBOX_PAYPAL_SECRET", "COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID", "COOKBOOK_US_SHIPPING_CENTS", "COOKBOOK_CA_SHIPPING_CENTS", "COOKBOOK_CA_ADDITIONAL_CENTS", "COOKBOOK_SHIPPING_WINDOW"):
     app.config[key] = os.getenv(key, "")
 app.config["COOKBOOK_SHIPPING_WINDOW"] = os.getenv("COOKBOOK_SHIPPING_WINDOW", "January 19–31, 2027")
+app.config["COOKBOOK_US_SHIPPING_CENTS"] = os.getenv("COOKBOOK_US_SHIPPING_CENTS", "795")
 from cookbook_preorders import bp as cookbook_preorders_blueprint
 app.register_blueprint(cookbook_preorders_blueprint)
 

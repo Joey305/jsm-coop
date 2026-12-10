@@ -66,7 +66,8 @@ def totals(paperback, hardcover, country, us_shipping, ca_shipping, ca_additiona
         raise ValueError('Choose at least one book; quantities must be whole numbers.')
     if country not in ('US', 'CA'):
         raise ValueError('Choose United States or Canada.')
-    if any(type(n) is not int or n < 0 for n in (us_shipping, ca_shipping, ca_additional)):
+    rates = (us_shipping,) if country == 'US' else (ca_shipping, ca_additional)
+    if any(type(n) is not int or n < 0 for n in rates):
         raise ValueError('Shipping rates are not configured.')
     subtotal = paperback * PRICES['paperback'] + hardcover * PRICES['hardcover']
     shipping = (0 if subtotal >= 7500 else us_shipping) if country == 'US' else ca_shipping + (paperback + hardcover - 1) * ca_additional
