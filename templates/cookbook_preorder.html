@@ -11,7 +11,8 @@
 <label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Hardcover</strong><small>${{ '%.2f'|format(42) }} each · {{ available.hardcover.remaining }} preorder spots left</small></span></span><input type="number" name="hardcover" min="0" max="{{ [available.hardcover.remaining,100]|min }}" value="0" required></label></div>
 <label class="po-country">Ship to <select name="country" required><option value="US">United States</option></select></label>
 <p class="po-shipping">U.S. shipping is ${{ '%.2f'|format(cfg.us_shipping / 100) }} for book subtotals under $75 and free on book subtotals of $75 or more. Canadian shipping is coming later.</p>
-<div class="po-summary" aria-live="polite"><div><span>Book subtotal</span><strong data-subtotal>Choose quantities</strong></div><div><span>Shipping</span><strong data-shipping>Calculated by destination</strong></div><div><span>Order total</span><strong data-total>Choose quantities</strong></div><p data-progress></p></div>
+<div class="po-summary" aria-live="polite"><div><span>Book subtotal</span><strong data-subtotal>Choose quantities</strong></div><div><span>Shipping</span><strong data-shipping>Calculated by destination</strong></div><div><span>Test total before tax</span><strong data-total>Choose quantities</strong></div><p data-progress></p></div>
+<p class="po-message" role="status">Sales tax is not calculated in this sandbox prototype. Its totals are for testing only and are not ready for customer orders.</p>
 <p>Payment is collected when you complete checkout. These are preorder items; shipping is expected {{ cfg.window }}. This test checkout uses sandbox PayPal and cannot process live payments.</p>
 <button type="submit">Continue to sandbox PayPal →</button></form></div>
 <script src="{{ url_for('static',filename='js/preorder.js') }}" defer></script>{% endblock %}
