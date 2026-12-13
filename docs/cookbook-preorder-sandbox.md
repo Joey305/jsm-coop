@@ -27,6 +27,8 @@ Reserved/checkout-ready orders consume allocation. Failed or uncertain captures 
 
 Production must not be enabled without a production-ready review and implementation of taxes, appropriate shipping rates and Canadian customs terms, durable database provisioning/backups and operational access controls, automatic handling for pending/refunded/disputed payments, reliable customer confirmation and shipping notices, abuse prevention and an abandoned-checkout/hold-expiration policy that cannot release an actually paid order. Preorder dates and stock quantities also need operational confirmation. PayPal account and webhook settings must be verified with real sandbox events. This prototype intentionally refuses any mode other than `sandbox`.
 
+`cookbook_tax.py` is an isolated, unconnected draft adapter for TaxJar order quotes. It requires a separately configured account, the correct ship-from address, verified nexus settings, and a complete destination. It sends shipping addresses to TaxJar, so the merchant must approve and configure that service before use. It is not used by the checkout and does not calculate, collect, report, or remit tax. Before integration, collect the address before creating the PayPal order, store the quote and jurisdiction, pass tax in the order breakdown, lock the destination, and verify the exact approved amount and address before capture. Fail closed when the quote is unavailable or the address changes. Test Florida shipping taxability, address boundaries, refunds, and all applicable registered states against the provider and official rates. Never infer a zero rate from a service error.
+
 Run the inventory integration tests against a **disposable** PostgreSQL database:
 
 ```sh
