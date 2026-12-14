@@ -9,6 +9,13 @@
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
 <div class="po-items"><label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Paperback</strong><small>${{ money(prices.paperback) }} each · {{ available.paperback.remaining }} preorder spots left</small></span></span><input type="number" name="paperback" min="0" max="{{ [available.paperback.remaining,100]|min }}" value="0" required></label>
 <label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Hardcover</strong><small>${{ money(prices.hardcover) }} each · {{ available.hardcover.remaining }} preorder spots left</small></span></span><input type="number" name="hardcover" min="0" max="{{ [available.hardcover.remaining,100]|min }}" value="0" required></label></div>
+<label>Name <input name="name" required maxlength="200"></label>
+<label>Email <input name="email" type="email" required maxlength="200"></label>
+<label>Street address <input name="line1" required maxlength="200"></label>
+<label>Apartment or suite <input name="line2" maxlength="200"></label>
+<label>City <input name="city" required maxlength="200"></label>
+<label>State <input name="state" required maxlength="200"></label>
+<label>ZIP code <input name="postal_code" required maxlength="200"></label>
 <label class="po-country">Ship to <select name="country" required><option value="US">United States</option></select></label>
 <p class="po-shipping">U.S. shipping is ${{ '%.2f'|format(cfg.us_shipping / 100) }} for book subtotals under $75 and free on book subtotals of $75 or more. Canadian shipping is coming later.</p>
 <div class="po-summary" aria-live="polite"><div><span>Book subtotal</span><strong data-subtotal>Choose quantities</strong></div><div><span>Shipping</span><strong data-shipping>Calculated by destination</strong></div><div><span>Test total before tax</span><strong data-total>Choose quantities</strong></div><p data-progress></p></div>

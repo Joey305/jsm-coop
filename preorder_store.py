@@ -1,169 +1,247 @@
-"""Durable storage for cookbook preorder allocations and payment states.
-
-All allocation changes lock the inventory rows in a consistent order. Pending
-and uncertain payments retain allocations until an operator reconciles them.
-"""
+"""Cookbook checkout adapter over the shared, persistent SQLite commerce store."""
 import json
-import uuid
-
-import psycopg
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from deploy.randy_jsmcoop import commerce_store as commerce
+from deploy.randy_jsmcoop.cookbook_inventory import connect
 
 SKUS = ('paperback', 'hardcover')
 PRICES = {'paperback': 3299, 'hardcover': 4499}
-ACTIVE_STATUSES = ('reserved', 'checkout_ready', 'payment_uncertain', 'paid', 'shipped')
-
-SCHEMA = '''
-CREATE TABLE IF NOT EXISTS cookbook_inventory (
-  sku TEXT PRIMARY KEY CHECK (sku IN ('paperback', 'hardcover')),
-  preorder_limit INTEGER NOT NULL CHECK (preorder_limit >= 0),
-  on_hand INTEGER NOT NULL DEFAULT 0 CHECK (on_hand >= 0)
-);
-ALTER TABLE cookbook_inventory ADD COLUMN IF NOT EXISTS on_hand INTEGER NOT NULL DEFAULT 0 CHECK (on_hand >= 0);
-CREATE TABLE IF NOT EXISTS cookbook_preorders (
-  id UUID PRIMARY KEY,
-  status TEXT NOT NULL CHECK (status IN ('reserved','checkout_ready','payment_uncertain','paid','shipped','cancelled')),
-  paperback INTEGER NOT NULL CHECK (paperback >= 0),
-  hardcover INTEGER NOT NULL CHECK (hardcover >= 0),
-  paperback_unit_cents INTEGER NOT NULL,
-  hardcover_unit_cents INTEGER NOT NULL,
-  subtotal_cents INTEGER NOT NULL,
-  shipping_cents INTEGER NOT NULL,
-  total_cents INTEGER NOT NULL,
-  country TEXT NOT NULL CHECK (country IN ('US','CA')),
-  shipping_window TEXT NOT NULL,
-  paypal_order_id TEXT UNIQUE,
-  capture_id TEXT UNIQUE,
-  buyer JSONB,
-  approved_shipping JSONB,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  paid_at TIMESTAMPTZ,
-  shipped_at TIMESTAMPTZ,
-  tracking_number TEXT NOT NULL DEFAULT '',
-  CHECK (paperback + hardcover > 0)
-);
-ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS approved_shipping JSONB;
--- Earlier sandbox orders used these unit prices. Preserve those snapshots
--- when upgrading rather than rewriting existing orders with current prices.
-ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS paperback_unit_cents INTEGER NOT NULL DEFAULT 3200;
-ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS hardcover_unit_cents INTEGER NOT NULL DEFAULT 4200;
-CREATE INDEX IF NOT EXISTS cookbook_preorders_status_idx ON cookbook_preorders(status);
-'''
-
-class InventoryError(Exception):
-    pass
+InventoryError = commerce.Conflict
 
 
-def connect(url):
-    if not url or not url.startswith(('postgres://', 'postgresql://')):
-        raise RuntimeError('A PostgreSQL preorder database is required')
-    return psycopg.connect(url, row_factory=dict_row, connect_timeout=8)
+def initialize(path):
+    commerce.initialize(path)
+    with closing(connect(path)) as db:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS payments (
+          order_id TEXT PRIMARY KEY REFERENCES orders(id), paypal_order_id TEXT UNIQUE,
+          capture_id TEXT UNIQUE, approved_shipping TEXT, buyer TEXT, paid_at TEXT);
+        CREATE TABLE IF NOT EXISTS refunds (
+          order_id TEXT PRIMARY KEY REFERENCES orders(id), status TEXT NOT NULL,
+          amount_cents INTEGER NOT NULL, provider_refund_id TEXT UNIQUE, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS fulfillment (
+          order_id TEXT PRIMARY KEY REFERENCES orders(id), shipped_at TEXT, tracking_number TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS physical_stock (
+          sku TEXT PRIMARY KEY REFERENCES variants(sku), on_hand INTEGER NOT NULL DEFAULT 0 CHECK(on_hand >= 0));
+        INSERT OR IGNORE INTO physical_stock(sku) SELECT sku FROM variants;
+        ''')
 
 
-def initialize(url):
-    with connect(url) as conn:
-        with conn.cursor() as cur:
-            cur.execute(SCHEMA)
-            cur.execute("INSERT INTO cookbook_inventory(sku, preorder_limit) VALUES ('paperback',100),('hardcover',25) ON CONFLICT DO NOTHING")
-
-
-def totals(paperback, hardcover, country, us_shipping, ca_shipping, ca_additional=0):
-    # bool is a subclass of int, so reject it explicitly as untrusted input.
-    if any(type(n) is not int or n < 0 or n > 100 for n in (paperback, hardcover)) or paperback + hardcover < 1:
+def totals(paperback, hardcover, country, us_shipping, ca_shipping=None, ca_additional=0):
+    if any(type(n) is not int or n < 0 or n > 100 for n in (paperback, hardcover)) or not paperback + hardcover:
         raise ValueError('Choose at least one book; quantities must be whole numbers.')
-    if country not in ('US', 'CA'):
-        raise ValueError('Choose United States or Canada.')
-    rates = (us_shipping,) if country == 'US' else (ca_shipping, ca_additional)
-    if any(type(n) is not int or n < 0 for n in rates):
-        raise ValueError('Shipping rates are not configured.')
+    if country != 'US':
+        raise ValueError('Preorders currently ship to United States addresses only.')
+    if type(us_shipping) is not int or us_shipping != 795:
+        raise ValueError('Shipping rate is not configured.')
     subtotal = paperback * PRICES['paperback'] + hardcover * PRICES['hardcover']
-    shipping = (0 if subtotal >= 7500 else us_shipping) if country == 'US' else ca_shipping + (paperback + hardcover - 1) * ca_additional
+    shipping = 0 if subtotal >= 7500 else 795
     return subtotal, shipping, subtotal + shipping
 
 
-def create_reservation(url, paperback, hardcover, country, us_shipping, ca_shipping, shipping_window, ca_additional=0):
-    subtotal, shipping, total = totals(paperback, hardcover, country, us_shipping, ca_shipping, ca_additional)
-    if not shipping_window.strip():
-        raise ValueError('Shipping window is not configured.')
-    order_id = uuid.uuid4()
-    with connect(url) as conn:
-        with conn.cursor() as cur:
-            cur.execute('SELECT sku, preorder_limit FROM cookbook_inventory ORDER BY sku FOR UPDATE')
-            limits = {r['sku']: r['preorder_limit'] for r in cur.fetchall()}
-            if set(limits) != set(SKUS):
-                raise RuntimeError('Inventory has not been initialized')
-            cur.execute('SELECT COALESCE(SUM(paperback),0) AS paperback, COALESCE(SUM(hardcover),0) AS hardcover FROM cookbook_preorders WHERE status = ANY(%s)', (list(ACTIVE_STATUSES),))
-            used = cur.fetchone()
-            for sku, quantity in [('paperback',paperback),('hardcover',hardcover)]:
-                if quantity > limits[sku] - used[sku]:
-                    raise InventoryError(f'Not enough {sku} preorder spots remain.')
-            cur.execute('''INSERT INTO cookbook_preorders(id,status,paperback,hardcover,paperback_unit_cents,hardcover_unit_cents,subtotal_cents,shipping_cents,total_cents,country,shipping_window)
-                           VALUES (%s,'reserved',%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-                        (order_id,paperback,hardcover,PRICES['paperback'],PRICES['hardcover'],subtotal,shipping,total,country,shipping_window.strip()))
-            return cur.fetchone()
+def create_reservation(path, paperback, hardcover, customer):
+    if any(type(n) is not int or n < 0 or n > 100 for n in (paperback, hardcover)):
+        raise ValueError('Invalid quantity')
+    items = {sku: q for sku, q in zip(SKUS, (paperback, hardcover)) if q}
+    order = commerce.reserve(path, items, customer)
+    return get_order(path, order['id'])
 
 
-def set_checkout(url, order_id, paypal_id):
-    with connect(url) as conn:
-        with conn.cursor() as cur:
-            cur.execute("UPDATE cookbook_preorders SET status='checkout_ready', paypal_order_id=%s WHERE id=%s AND status='reserved' RETURNING id", (paypal_id, order_id))
-            if not cur.fetchone():
-                raise RuntimeError('Reservation no longer available')
+def expire_pending(path):
+    with closing(connect(path)) as db:
+        db.execute("UPDATE orders SET status='cancelled' WHERE status='pending' AND expires_at <= ?", (datetime.now(timezone.utc).isoformat(),))
 
 
-def cancel_unissued(url, order_id):
-    # Only used before an approval link has been delivered to a buyer.
-    with connect(url) as conn:
-        conn.execute("UPDATE cookbook_preorders SET status='cancelled' WHERE id=%s AND status='reserved' AND paypal_order_id IS NULL", (order_id,))
+def get_order(path, order_id):
+    expire_pending(path)
+    with closing(connect(path)) as db:
+        row = db.execute('''SELECT o.*, c.name, c.email, c.address_json, p.paypal_order_id, p.capture_id,
+          p.approved_shipping, p.buyer, f.shipped_at, f.tracking_number FROM orders o
+          JOIN customers c ON c.id=o.customer_id LEFT JOIN payments p ON p.order_id=o.id
+          LEFT JOIN fulfillment f ON f.order_id=o.id WHERE o.id=?''', (str(order_id),)).fetchone()
+        if row is None: return None
+        result = dict(row)
+        for key in ('approved_shipping','buyer'):
+            result[key] = json.loads(result[key]) if result[key] else None
+        result['address'] = json.loads(result.pop('address_json'))
+        result['country'] = result['address']['country'].upper()
+        result['created_at'] = datetime.fromisoformat(result['created_at'])
+        result['status'] = 'shipped' if result['shipped_at'] else result['status']
+        result['shipping_window'] = ''
+        for sku in SKUS:
+            result[sku] = 0
+            result[sku + '_unit_cents'] = 0
+        for item in db.execute('SELECT * FROM order_items WHERE order_id=?', (str(order_id),)):
+            if item['sku'] in SKUS:
+                result[item['sku']] = item['quantity']
+                result[item['sku'] + '_unit_cents'] = item['unit_cents']
+                result['shipping_window'] = item['fulfillment_commitment']
+        # Sandbox totals are explicitly pre-tax; production mode is disabled.
+        result['total_cents'] = result['subtotal_cents'] + result['shipping_cents']
+        return result
 
 
-def inventory(url):
-    with connect(url) as conn:
-        with conn.cursor() as cur:
-            cur.execute('SELECT sku,preorder_limit,on_hand FROM cookbook_inventory ORDER BY sku')
-            records = {r['sku']: r for r in cur.fetchall()}
-            limits = {sku: row['preorder_limit'] for sku, row in records.items()}
-            cur.execute('SELECT COALESCE(SUM(paperback),0) AS paperback, COALESCE(SUM(hardcover),0) AS hardcover FROM cookbook_preorders WHERE status = ANY(%s)', (list(ACTIVE_STATUSES),))
-            used = cur.fetchone()
-            return {sku:{'limit':limits.get(sku,0),'reserved':int(used[sku]),'remaining':max(0,limits.get(sku,0)-used[sku]),'on_hand':records.get(sku,{}).get('on_hand',0)} for sku in SKUS}
+def set_checkout(path, order_id, paypal_id):
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute("SELECT status,expires_at FROM orders WHERE id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'pending' or row['expires_at'] <= datetime.now(timezone.utc).isoformat():
+                raise ValueError('Reservation no longer available')
+            db.execute('INSERT INTO payments(order_id,paypal_order_id) VALUES (?,?)', (str(order_id),paypal_id))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
 
 
-def set_limits(url, paperback, hardcover, paperback_on_hand, hardcover_on_hand):
+def cancel_unissued(path, order_id):
+    with closing(connect(path)) as db:
+        db.execute("UPDATE orders SET status='cancelled' WHERE id=? AND status='pending' AND NOT EXISTS (SELECT 1 FROM payments WHERE order_id=orders.id)", (str(order_id),))
+
+
+def inventory(path):
+    expire_pending(path)
+    with closing(connect(path)) as db:
+        result = {}
+        for sku in SKUS:
+            row = db.execute('''SELECT v.capacity, COALESCE(s.on_hand,0) AS on_hand,
+              COALESCE((SELECT SUM(i.quantity) FROM order_items i JOIN orders o ON o.id=i.order_id
+              WHERE i.sku=v.sku AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')),0) AS used
+              FROM variants v LEFT JOIN physical_stock s ON s.sku=v.sku WHERE v.sku=?''', (sku,)).fetchone()
+            if not row: raise RuntimeError('Inventory not initialized')
+            result[sku] = {'limit':row['capacity'], 'reserved':row['used'], 'remaining':max(0,row['capacity']-row['used']), 'on_hand':row['on_hand']}
+        return result
+
+
+def prices(path):
+    return {v['sku']:v['price_cents'] for v in commerce.catalog(path) if v['sku'] in SKUS}
+
+
+def set_limits(path, paperback, hardcover, paperback_on_hand, hardcover_on_hand):
     if any(type(x) is not int or x < 0 for x in (paperback,hardcover,paperback_on_hand,hardcover_on_hand)):
-        raise ValueError('Preorder limits must be non-negative whole numbers.')
-    with connect(url) as conn:
-        with conn.cursor() as cur:
-            cur.execute('SELECT sku FROM cookbook_inventory ORDER BY sku FOR UPDATE')
-            if len(cur.fetchall()) != 2:
-                raise RuntimeError('Inventory has not been initialized')
-            cur.execute('SELECT COALESCE(SUM(paperback),0) AS paperback,COALESCE(SUM(hardcover),0) AS hardcover FROM cookbook_preorders WHERE status = ANY(%s)',(list(ACTIVE_STATUSES),))
-            used=cur.fetchone()
-            if paperback < used['paperback'] or hardcover < used['hardcover']:
-                raise InventoryError('A limit cannot be lower than the number already reserved.')
-            for sku,limit,on_hand in [('paperback',paperback,paperback_on_hand),('hardcover',hardcover,hardcover_on_hand)]:
-                cur.execute('UPDATE cookbook_inventory SET preorder_limit=%s,on_hand=%s WHERE sku=%s',(limit,on_hand,sku))
+        raise ValueError('Invalid inventory')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            for sku, limit, stock in zip(SKUS, (paperback,hardcover), (paperback_on_hand,hardcover_on_hand)):
+                used = db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')", (sku,)).fetchone()[0]
+                if limit < used: raise InventoryError('Limit below allocated inventory')
+                db.execute('UPDATE variants SET capacity=? WHERE sku=?', (limit,sku))
+                db.execute('INSERT INTO physical_stock(sku,on_hand) VALUES (?,?) ON CONFLICT(sku) DO UPDATE SET on_hand=excluded.on_hand', (sku,stock))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
 
 
-def orders(url):
-    with connect(url) as conn:
-        return conn.execute('SELECT * FROM cookbook_preorders ORDER BY created_at DESC LIMIT 500').fetchall()
+def orders(path):
+    with closing(connect(path)) as db:
+        ids = [row['id'] for row in db.execute('SELECT id FROM orders ORDER BY created_at DESC LIMIT 500')]
+    return [get_order(path, order_id) for order_id in ids]
 
 
-def mark_shipped(url, order_id, tracking):
-    tracking=tracking.strip()
-    if len(tracking)>100:
-        raise ValueError('Tracking number is too long.')
-    with connect(url) as conn:
-        with conn.cursor() as cur:
-            # Lock inventory first, consistently with reservation and limit changes.
-            cur.execute('SELECT sku,on_hand FROM cookbook_inventory ORDER BY sku FOR UPDATE')
-            stock={row['sku']: row['on_hand'] for row in cur.fetchall()}
-            order=cur.execute("SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE",(order_id,)).fetchone()
-            if not order or order['status']!='paid':
-                raise ValueError('Only paid orders can be marked shipped.')
-            if any(order[sku] > stock.get(sku,0) for sku in SKUS):
-                raise InventoryError('Not enough physical copies on hand to ship this order.')
-            for sku in SKUS:
-                cur.execute('UPDATE cookbook_inventory SET on_hand=on_hand-%s WHERE sku=%s',(order[sku],sku))
-            cur.execute("UPDATE cookbook_preorders SET status='shipped',shipped_at=now(),tracking_number=%s WHERE id=%s",(tracking,order_id))
+def mark_shipped(path, order_id, tracking):
+    tracking = tracking.strip()
+    if len(tracking) > 100: raise ValueError('Tracking too long')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute("SELECT status FROM orders WHERE id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'paid' or db.execute('SELECT 1 FROM fulfillment WHERE order_id=?',(str(order_id),)).fetchone():
+                raise ValueError('Only unshipped paid orders can be shipped')
+            for item in db.execute('SELECT sku,quantity FROM order_items WHERE order_id=?',(str(order_id),)).fetchall():
+                result = db.execute('UPDATE physical_stock SET on_hand=on_hand-? WHERE sku=? AND on_hand>=?', (item['quantity'],item['sku'],item['quantity']))
+                if result.rowcount != 1: raise InventoryError('Insufficient physical stock')
+            db.execute('INSERT INTO fulfillment VALUES (?,?,?)',(str(order_id),datetime.now(timezone.utc).isoformat(),tracking))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def save_review(path, order_id, shipping):
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute("SELECT o.status,p.approved_shipping FROM orders o JOIN payments p ON p.order_id=o.id WHERE o.id=?",(str(order_id),)).fetchone()
+            if not row or row['status'] != 'pending': raise ValueError('Order no longer pending')
+            if row['approved_shipping'] and json.loads(row['approved_shipping']) != shipping: raise ValueError('Address changed')
+            db.execute('UPDATE payments SET approved_shipping=? WHERE order_id=?',(json.dumps(shipping),str(order_id)))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def begin_capture(path, order_id, shipping):
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row=db.execute('''SELECT o.status,o.expires_at,p.approved_shipping FROM orders o JOIN payments p ON p.order_id=o.id WHERE o.id=?''',(str(order_id),)).fetchone()
+            if not row or row['status'] != 'pending' or row['expires_at'] <= datetime.now(timezone.utc).isoformat() or not row['approved_shipping'] or json.loads(row['approved_shipping']) != shipping:
+                raise ValueError('Order not available for capture')
+            db.execute("UPDATE orders SET status='capture_in_progress' WHERE id=?",(str(order_id),))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def mark_uncertain(path, order_id):
+    with closing(connect(path)) as db:
+        db.execute("UPDATE orders SET status='payment_uncertain' WHERE id=? AND status='capture_in_progress'", (str(order_id),))
+
+
+def mark_paid(path, order_id, capture_id, buyer):
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row=db.execute('SELECT status FROM orders WHERE id=?',(str(order_id),)).fetchone()
+            if not row or row['status'] not in ('capture_in_progress','payment_uncertain'):
+                raise ValueError('Order cannot be marked paid')
+            db.execute('UPDATE payments SET capture_id=?,buyer=?,paid_at=? WHERE order_id=?',(capture_id,json.dumps(buyer),datetime.now(timezone.utc).isoformat(),str(order_id)))
+            db.execute("UPDATE orders SET status='paid', total_cents=subtotal_cents+shipping_cents WHERE id=?",(str(order_id),))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def cancel_pending(path, order_id):
+    with closing(connect(path)) as db:
+        changed=db.execute("UPDATE orders SET status='cancelled' WHERE id=? AND status='pending'",(str(order_id),)).rowcount
+        if not changed: raise ValueError('Cannot cancel this order')
+
+
+def by_paypal(path, paypal_id):
+    with closing(connect(path)) as db:
+        row=db.execute('SELECT order_id FROM payments WHERE paypal_order_id=?',(paypal_id,)).fetchone()
+    return get_order(path,row['order_id']) if row else None
+
+
+def begin_refund(path, order_id):
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute("SELECT o.status,o.total_cents,p.capture_id FROM orders o JOIN payments p ON p.order_id=o.id WHERE o.id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'paid' or not row['capture_id']:
+                raise ValueError('Only a captured payment can be refunded')
+            db.execute("INSERT INTO refunds(order_id,status,amount_cents,created_at) VALUES (?,'in_progress',?,?)", (str(order_id), row['total_cents'], datetime.now(timezone.utc).isoformat()))
+            db.commit()
+            return dict(row)
+        except BaseException:
+            db.rollback(); raise
+
+
+def finish_refund(path, order_id, refund_id):
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            changed = db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=? AND status='in_progress'", (refund_id, str(order_id))).rowcount
+            if changed != 1: raise ValueError('Refund is not in progress')
+            db.execute("UPDATE orders SET status='refunded' WHERE id=? AND status='paid'", (str(order_id),))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def uncertain_refund(path, order_id):
+    with closing(connect(path)) as db:
+        db.execute("UPDATE refunds SET status='uncertain' WHERE order_id=? AND status='in_progress'", (str(order_id),))

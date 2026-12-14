@@ -81,7 +81,7 @@ def reserve(path, items, customer, now=None):
                 if not row:
                     raise ValueError('Unknown or unavailable product')
                 used = db.execute('''SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id
-                    WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid')''', (sku,)).fetchone()[0]
+                    WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')''', (sku,)).fetchone()[0]
                 if quantity > row['capacity'] - used:
                     raise Conflict('Insufficient inventory')
                 rows.append((row, quantity))

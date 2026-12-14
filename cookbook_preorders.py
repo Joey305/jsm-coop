@@ -5,10 +5,9 @@ import os
 import secrets
 from urllib.parse import urlparse
 
-import psycopg
+import sqlite3
 import requests
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
-from psycopg.types.json import Jsonb
 
 import preorder_store as store
 
@@ -23,7 +22,7 @@ def settings():
         return int(value) if value.isdigit() else None
     return {
         'mode': config.get('COOKBOOK_PREORDER_MODE', 'disabled'),
-        'database': config.get('COOKBOOK_PREORDER_DATABASE_URL', ''),
+        'database': config.get('JSM_COMMERCE_DB_PATH', ''),
         'client': config.get('COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID', ''),
         'secret': config.get('COOKBOOK_SANDBOX_PAYPAL_SECRET', ''),
         'webhook_id': config.get('COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID', ''),
@@ -35,7 +34,7 @@ def settings():
 
 
 def ready(cfg):
-    return (cfg['mode'] == 'sandbox' and cfg['database'].startswith(('postgres://', 'postgresql://'))
+    return (cfg['mode'] == 'sandbox' and os.path.isabs(cfg['database'])
             and bool(cfg['client'] and cfg['secret'] and cfg['webhook_id'] and cfg['window'])
             and cfg['us_shipping'] is not None
             and current_app.secret_key and current_app.secret_key != 'dev-change-me')
@@ -105,11 +104,7 @@ def owned_order(cfg):
     order_id=session.get('cookbook_order_id')
     if not order_id:
         abort(404)
-    with store.connect(cfg['database']) as conn:
-        try:
-            row=conn.execute('SELECT * FROM cookbook_preorders WHERE id=%s',(order_id,)).fetchone()
-        except psycopg.Error:
-            abort(404)
+    row = store.get_order(cfg['database'], order_id)
     if not row:
         abort(404)
     return row
@@ -133,6 +128,10 @@ def approved_shipping(payload, order):
             or address.get('country_code') != order['country'] or not name
             or any(not isinstance(address.get(key), str) or not address[key].strip() for key in fields)):
         raise ValueError('PayPal amount or shipping details do not match')
+    expected = order['address']
+    pairs = [('address_line_1','line1'), ('address_line_2','line2'), ('admin_area_2','city'), ('admin_area_1','state'), ('postal_code','postal_code'), ('country_code','country')]
+    if any(address.get(remote, '').strip().casefold() != expected.get(local, '').strip().casefold() for remote, local in pairs):
+        raise ValueError('PayPal shipping address does not match the entered address')
     return {'name': name, 'address': {key: address.get(key, '') for key in
             ('address_line_1', 'address_line_2', 'admin_area_2', 'admin_area_1', 'postal_code', 'country_code')}}
 
@@ -152,17 +151,17 @@ def preorder():
     if request.method == 'GET':
         try:
             available=store.inventory(cfg['database'])
-        except (psycopg.Error, RuntimeError):
+        except (sqlite3.Error, RuntimeError):
             current_app.logger.exception('Cookbook preorder inventory unavailable')
             return render_template('cookbook_preorder_unavailable.html'),503
-        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.PRICES, money=money, csrf=csrf_token())
+        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token())
     csrf_check()
     if session.get('cookbook_order_id'):
         existing=owned_order(cfg)
-        if existing['status'] == 'checkout_ready':
+        if existing['status'] == 'pending' and existing['paypal_order_id']:
             flash('Please cancel your earlier checkout before starting a new one.','info')
             return redirect(url_for('cookbook_preorders.cancelled'))
-        if existing['status'] in ('reserved','payment_uncertain'):
+        if existing['status'] in ('pending','capture_in_progress','payment_uncertain'):
             return render_template('cookbook_preorder_review.html',order=existing),409
     try:
         paperback=int(request.form.get('paperback','0'))
@@ -170,25 +169,26 @@ def preorder():
         country=request.form.get('country','')
         if country != 'US':
             raise ValueError('Preorders currently ship to United States addresses only.')
-        order=store.create_reservation(cfg['database'], paperback, hardcover, country, cfg['us_shipping'], cfg['ca_shipping'], cfg['window'], cfg['ca_additional'])
+        customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':request.form.get('state',''), 'postal_code':request.form.get('postal_code',''), 'country':country}}
+        order=store.create_reservation(cfg['database'], paperback, hardcover, customer)
     except (ValueError, store.InventoryError) as exc:
         flash(str(exc),'error')
         return redirect(url_for('cookbook_preorders.preorder'))
-    except (psycopg.Error, RuntimeError):
+    except (sqlite3.Error, RuntimeError):
         current_app.logger.exception('Could not reserve cookbook preorder')
         return render_template('cookbook_preorder_unavailable.html'),503
     try:
-        result=paypal(cfg,'POST','/v2/checkout/orders',body=paypal_body(order),request_id=order['id'].hex+'-c')
+        result=paypal(cfg,'POST','/v2/checkout/orders',body=paypal_body(order),request_id=order['id'].replace('-', '')+'-c')
         target=approval_link(result)
         paypal_id=result.get('id','')
         if not paypal_id or len(paypal_id)>100:
             raise ValueError('Invalid PayPal order ID')
         store.set_checkout(cfg['database'],order['id'],paypal_id)
-    except (requests.RequestException, KeyError, ValueError, RuntimeError, psycopg.Error):
+    except (requests.RequestException, KeyError, ValueError, RuntimeError, sqlite3.Error):
         current_app.logger.exception('Could not create sandbox PayPal order')
         try:
             store.cancel_unissued(cfg['database'],order['id'])
-        except psycopg.Error:
+        except sqlite3.Error:
             current_app.logger.exception('Could not release unissued preorder reservation')
         flash('PayPal checkout could not be started. Please try again.','error')
         return redirect(url_for('cookbook_preorders.preorder'))
@@ -205,19 +205,13 @@ def approved():
         abort(400)
     if order['status'] in ('paid','shipped'):
         return redirect(url_for('cookbook_preorders.complete'))
-    if order['status'] != 'checkout_ready':
+    if order['status'] != 'pending':
         return render_template('cookbook_preorder_review.html',order=order),409
     try:
-        with store.connect(cfg['database']) as conn:
-            order = conn.execute('SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE', (order['id'],)).fetchone()
-            if order['status'] != 'checkout_ready':
-                return render_template('cookbook_preorder_review.html', order=order), 409
-            remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
-            shipping = approved_shipping(remote, order)
-            if order['approved_shipping'] and order['approved_shipping'] != shipping:
-                raise ValueError('Shipping destination changed after review')
-            conn.execute('UPDATE cookbook_preorders SET approved_shipping=%s WHERE id=%s', (Jsonb(shipping), order['id']))
-    except (requests.RequestException, KeyError, ValueError, psycopg.Error):
+        remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
+        shipping = approved_shipping(remote, order)
+        store.save_review(cfg['database'], order['id'], shipping)
+    except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
         current_app.logger.warning('Sandbox preorder review could not be verified')
         return render_template('cookbook_preorder_review.html', order=order), 409
     return render_template('cookbook_preorder_confirm.html',order=order,shipping=shipping,csrf=csrf_token(),money=money)
@@ -260,32 +254,23 @@ def capture():
     owned=owned_order(cfg)
     if owned['status'] in ('paid','shipped'):
         return redirect(url_for('cookbook_preorders.complete'))
-    # The row lock remains held during the provider call: concurrent callbacks
-    # or admin changes cannot cause a second capture or release the allocation.
-    with store.connect(cfg['database']) as conn:
-        with conn.cursor() as cur:
-            order=cur.execute('SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE',(owned['id'],)).fetchone()
-            if order['status'] in ('paid','shipped'):
-                return redirect(url_for('cookbook_preorders.complete'))
-            if order['status'] != 'checkout_ready':
-                return render_template('cookbook_preorder_review.html',order=order),409
-            try:
-                remote=paypal(cfg,'GET','/v2/checkout/orders/'+order['paypal_order_id'])
-                shipping = approved_shipping(remote, order)
-                if not order['approved_shipping'] or shipping != order['approved_shipping']:
-                    raise ValueError('Shipping destination was not reviewed or has changed')
-            except (requests.RequestException, KeyError, ValueError):
-                current_app.logger.warning('Sandbox preorder approval could not be verified')
-                return render_template('cookbook_preorder_review.html',order=order),409
-            try:
-                captured=paypal(cfg,'POST','/v2/checkout/orders/'+order['paypal_order_id']+'/capture',body={},request_id=order['id'].hex+'-p')
-                capture_id,buyer=verified_capture(captured,order)
-            except (requests.RequestException, KeyError, ValueError):
-                # Never free a reservation if payment may have succeeded.
-                cur.execute("UPDATE cookbook_preorders SET status='payment_uncertain' WHERE id=%s",(order['id'],))
-                current_app.logger.warning('Sandbox preorder capture requires reconciliation')
-                return render_template('cookbook_preorder_review.html',order=order),409
-            cur.execute("UPDATE cookbook_preorders SET status='paid',capture_id=%s,buyer=%s,paid_at=now() WHERE id=%s",(capture_id,Jsonb(buyer),order['id']))
+    try:
+        remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + owned['paypal_order_id'])
+        shipping = approved_shipping(remote, owned)
+        if not owned['approved_shipping'] or shipping != owned['approved_shipping']:
+            raise ValueError('Destination was not reviewed or has changed')
+        # Commit before the external call; a crash leaves a non-expiring hold.
+        store.begin_capture(cfg['database'], owned['id'], shipping)
+    except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
+        return render_template('cookbook_preorder_review.html', order=owned), 409
+    try:
+        captured = paypal(cfg, 'POST', '/v2/checkout/orders/' + owned['paypal_order_id'] + '/capture', body={}, request_id=owned['id'].replace('-', '') + '-p')
+        capture_id, buyer = verified_capture(captured, owned)
+        store.mark_paid(cfg['database'], owned['id'], capture_id, buyer)
+    except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
+        store.mark_uncertain(cfg['database'], owned['id'])
+        current_app.logger.warning('Sandbox capture requires reconciliation')
+        return render_template('cookbook_preorder_review.html', order=owned), 409
     return redirect(url_for('cookbook_preorders.complete'))
 
 
@@ -309,19 +294,15 @@ def cancelled():
     if request.method == 'GET':
         return render_template('cookbook_preorder_cancel.html',order=order,csrf=csrf_token())
     csrf_check()
-    with store.connect(cfg['database']) as conn:
-        with conn.cursor() as cur:
-            locked=cur.execute('SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE',(order['id'],)).fetchone()
-            if not locked or locked['status'] != 'checkout_ready' or not locked['paypal_order_id']:
-                return render_template('cookbook_preorder_review.html',order=order),409
-            try:
-                remote=paypal(cfg,'GET','/v2/checkout/orders/'+locked['paypal_order_id'])
-                if remote.get('id') != locked['paypal_order_id'] or remote.get('status') not in ('CREATED','PAYER_ACTION_REQUIRED','APPROVED'):
-                    raise ValueError('Payment status needs review')
-            except (requests.RequestException,ValueError,KeyError):
-                # If PayPal cannot confirm the state, keep the allocation.
-                return render_template('cookbook_preorder_review.html',order=order),409
-            cur.execute("UPDATE cookbook_preorders SET status='cancelled' WHERE id=%s",(order['id'],))
+    try:
+        if order['status'] != 'pending' or not order['paypal_order_id']:
+            raise ValueError('Order cannot be cancelled')
+        remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
+        if remote.get('id') != order['paypal_order_id'] or remote.get('status') not in ('CREATED','PAYER_ACTION_REQUIRED','APPROVED'):
+            raise ValueError('Payment status needs review')
+        store.cancel_pending(cfg['database'], order['id'])
+    except (requests.RequestException, ValueError, KeyError, sqlite3.Error):
+        return render_template('cookbook_preorder_review.html', order=order), 409
     session.pop('cookbook_order_id',None)
     flash('Your sandbox checkout was cancelled. No payment was taken through this checkout.','info')
     return redirect(url_for('cookbook_preorders.preorder'))
@@ -331,14 +312,12 @@ def reconcile_paid_order(cfg, order_id):
     """Check PayPal without initiating a new payment or freeing inventory."""
     if not ready(cfg):
         raise ValueError('Sandbox is not configured')
-    with store.connect(cfg['database']) as conn:
-        with conn.cursor() as cur:
-            order=cur.execute('SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE',(order_id,)).fetchone()
-            if not order or order['status'] not in ('checkout_ready','payment_uncertain') or not order['paypal_order_id']:
-                raise ValueError('Order cannot be reconciled')
-            result=paypal(cfg,'GET','/v2/checkout/orders/'+order['paypal_order_id'])
-            capture_id,buyer=verified_capture(result,order)
-            cur.execute("UPDATE cookbook_preorders SET status='paid',capture_id=%s,buyer=%s,paid_at=now() WHERE id=%s",(capture_id,Jsonb(buyer),order['id']))
+    order = store.get_order(cfg['database'], order_id)
+    if not order or order['status'] not in ('capture_in_progress','payment_uncertain') or not order['paypal_order_id']:
+        raise ValueError('Order cannot be reconciled')
+    result = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
+    capture_id, buyer = verified_capture(result, order)
+    store.mark_paid(cfg['database'], order_id, capture_id, buyer)
 
 
 @bp.post('/paypal/cookbooks/webhook/')
@@ -369,14 +348,13 @@ def webhook():
     if not provider_id:
         return '',400
     try:
-        with store.connect(cfg['database']) as conn:
-            row=conn.execute('SELECT id,status,capture_id FROM cookbook_preorders WHERE paypal_order_id=%s',(provider_id,)).fetchone()
+        row=store.by_paypal(cfg['database'],provider_id)
         if not row:
             return '',204
         if row['status'] in ('paid','shipped'):
             return ('',204) if row['capture_id'] == resource.get('id') else ('',409)
         reconcile_paid_order(cfg,row['id'])
-    except (requests.RequestException,KeyError,ValueError,psycopg.Error):
+    except (requests.RequestException,KeyError,ValueError,sqlite3.Error):
         current_app.logger.warning('Sandbox webhook reconciliation needs retry')
         return '',503
     return '',204
@@ -386,16 +364,14 @@ def release_pending_order(cfg, order_id):
     """Release only after checking PayPal; never release an uncertain capture."""
     if not ready(cfg):
         raise ValueError('Sandbox is not configured')
-    with store.connect(cfg['database']) as conn:
-        with conn.cursor() as cur:
-            order=cur.execute('SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE',(order_id,)).fetchone()
-            if not order or order['status'] not in ('reserved','checkout_ready'):
-                raise ValueError('This reservation cannot be released')
-            if order['paypal_order_id']:
-                remote=paypal(cfg,'GET','/v2/checkout/orders/'+order['paypal_order_id'])
-                if remote.get('id') != order['paypal_order_id'] or remote.get('status') not in ('CREATED','PAYER_ACTION_REQUIRED','APPROVED'):
-                    raise ValueError('Provider state requires reconciliation')
-            cur.execute("UPDATE cookbook_preorders SET status='cancelled' WHERE id=%s",(order['id'],))
+    order = store.get_order(cfg['database'], order_id)
+    if not order or order['status'] != 'pending':
+        raise ValueError('This reservation cannot be released')
+    if order['paypal_order_id']:
+        remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
+        if remote.get('id') != order['paypal_order_id'] or remote.get('status') not in ('CREATED','PAYER_ACTION_REQUIRED','APPROVED'):
+            raise ValueError('Provider state requires reconciliation')
+    store.cancel_pending(cfg['database'], order_id)
 
 
 def admin_access(view):
@@ -431,15 +407,28 @@ def admin():
             elif request.form.get('action')=='reconcile':
                 reconcile_paid_order(cfg,request.form['order_id'])
                 flash('Sandbox payment verified and order marked paid.','success')
+            elif request.form.get('action')=='refund':
+                order_id = request.form['order_id']
+                refund = store.begin_refund(cfg['database'], order_id)
+                try:
+                    result = paypal(cfg, 'POST', '/v2/payments/captures/' + refund['capture_id'] + '/refund', body={'amount': {'currency_code':'USD','value':money(refund['total_cents'])}}, request_id=order_id.replace('-', '') + '-r')
+                    amount = result.get('amount') or {}
+                    if result.get('status') != 'COMPLETED' or not result.get('id') or amount.get('currency_code') != 'USD' or amount.get('value') != money(refund['total_cents']):
+                        raise ValueError('Refund requires reconciliation')
+                    store.finish_refund(cfg['database'], order_id, result['id'])
+                except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
+                    store.uncertain_refund(cfg['database'], order_id)
+                    raise ValueError('Refund requires reconciliation')
+                flash('Sandbox refund recorded. Inventory remains allocated for review.', 'success')
             elif request.form.get('action')=='ship':
                 store.mark_shipped(cfg['database'],request.form['order_id'],request.form.get('tracking',''))
                 flash('Order marked shipped. Send the customer their tracking information separately.','success')
             else: abort(400)
-        except (ValueError, KeyError, requests.RequestException, store.InventoryError, psycopg.Error):
+        except (ValueError, KeyError, requests.RequestException, store.InventoryError, sqlite3.Error):
             flash('The change could not be saved. Check limits, physical stock, and order status.','error')
         return redirect(url_for('cookbook_preorders.admin'))
     try:
         return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),money=money)
-    except (psycopg.Error,RuntimeError):
+    except (sqlite3.Error,RuntimeError):
         current_app.logger.exception('Cookbook preorder admin unavailable')
         return render_template('cookbook_preorder_unavailable.html'),503

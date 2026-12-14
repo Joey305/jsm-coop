@@ -1,3 +1,5 @@
+> **SQLite migration checkpoint:** The active sandbox checkout now uses `JSM_COMMERCE_DB_PATH`, an absolute path to a separate SQLite file. The PostgreSQL instructions below describe the previous implementation and must not be used. Initialize a disposable local file with `python -c 'import preorder_store; preorder_store.initialize("/absolute/path/to/jsm_commerce.sqlite3")'`. The checkout remains sandbox-only and computes a pre-tax test total. Existing PostgreSQL data is not migrated.
+
 # Cookbook preorder sandbox
 
 This is an isolated **PayPal sandbox prototype**. Live PayPal payments are not implemented or enabled. It does not replace the signed-novel checkout. Do not use this prototype for customer preorders until a separate production implementation and review are complete.
