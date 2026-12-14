@@ -52,3 +52,31 @@ Heroku should point to:
 ```text
 ANALYTICS_REMOTE_BASE_URL=https://randy.rove-vernier.ts.net/jsm-coop/analytics
 ```
+
+## Cookbook sandbox storage experiment
+
+`cookbook_inventory.py` is a local, **unconnected** prototype for a separate
+SQLite database on RANDY. It implements initial allocation, fixed sandbox
+pricing, and serialized reservation creation. It is not an HTTP service and
+does not replace the PostgreSQL backend used by the existing checkout. It does
+not process or reconcile payments, release reservations, handle fulfillment,
+or store customer information. Do not deploy it or use it for real orders.
+
+The existing website cannot access RANDY's SQLite file through the analytics
+API. Completing this approach requires a separately authenticated commerce API
+with transactional payment-state transitions, idempotent requests and safe
+recovery from timeouts; using the analytics token or exposing raw SQL would not
+provide an appropriate boundary. Until those pieces and end-to-end tests exist,
+the existing PostgreSQL-only sandbox remains unchanged.
+
+Use a separate file on local persistent storage with restricted permissions,
+reliable backups made with SQLite's backup API (including recovery tests), and
+an operational plan for RANDY outages. Never copy a live SQLite file alone while
+WAL mode is active. RANDY being persistent does not by itself establish backup,
+availability, or payment readiness.
+
+Run the isolated prototype tests with:
+
+```sh
+python3 -m unittest tests/test_randy_cookbook_inventory.py -v
+```
