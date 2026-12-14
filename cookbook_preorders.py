@@ -162,8 +162,13 @@ def private_headers(response):
 @bp.route('/books/diabetic-diets-2027/preorder/', methods=['GET','POST'])
 def preorder():
     cfg=settings()
-    if not ready(cfg):
+    configured = ready(cfg)
+    browse_ready = (cfg['mode'] == 'sandbox' and os.path.isabs(cfg['database'])
+                    and bool(cfg['window']) and cfg['us_shipping'] is not None
+                    and current_app.secret_key and current_app.secret_key != 'dev-change-me')
+    if not browse_ready or (request.method != 'GET' and not configured):
         return render_template('cookbook_preorder_unavailable.html'), 503
+    cfg['checkout_configured'] = configured
     if request.method == 'GET':
         try:
             available=store.inventory(cfg['database'])

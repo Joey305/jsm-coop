@@ -22,5 +22,6 @@
 <div class="po-summary" aria-live="polite"><div><span>Book subtotal</span><strong data-subtotal>Choose quantities</strong></div><div><span>Shipping</span><strong data-shipping>Calculated by destination</strong></div><div><span>Test total before tax</span><strong data-total>Choose quantities</strong></div><p data-progress></p></div>
 <p class="po-message" role="status">An experimental sandbox tax estimate will be shown on the next screen. This checkout is not ready for customer orders.</p>
 <p>Payment is collected when you complete checkout. These are preorder items; shipping is expected {{ cfg.window }}. This test checkout uses sandbox PayPal and cannot process live payments.</p>
-<button type="submit">Review sandbox tax and total →</button></form></div>
+{% if not cfg.checkout_configured %}<p role="status">Sandbox PayPal setup is pending. Checkout is disabled until configuration is complete.</p>{% endif %}
+<button type="submit" {% if not cfg.checkout_configured %}disabled{% endif %}>Review sandbox tax and total →</button></form></div>
 <script src="{{ url_for('static',filename='js/preorder.js') }}" defer></script>{% endblock %}

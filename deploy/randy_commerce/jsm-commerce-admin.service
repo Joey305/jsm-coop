@@ -1,0 +1,16 @@
+[Unit]
+Description=JSM sandbox administration over SSH tunnel
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/jsm-commerce-sandbox/app
+EnvironmentFile=%h/jsm-commerce-sandbox/config/sandbox.env
+ExecStart=%h/jsm-commerce-sandbox/venv/bin/gunicorn --bind 127.0.0.1:8800 --workers 1 --timeout 60 app:app
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

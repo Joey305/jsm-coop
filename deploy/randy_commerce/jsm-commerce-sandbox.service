@@ -1,0 +1,17 @@
+[Unit]
+Description=JSM isolated cookbook sandbox
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/jsm-commerce-sandbox/app
+EnvironmentFile=%h/jsm-commerce-sandbox/config/sandbox.env
+ExecStart=%h/jsm-commerce-sandbox/venv/bin/gunicorn --bind 127.0.0.1:8799 --workers 2 --timeout 60 deploy.randy_commerce.wsgi:app
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

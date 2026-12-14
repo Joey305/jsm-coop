@@ -1,0 +1,10 @@
+[Unit]
+Description=JSM sandbox reservation expiry and SQLite backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/jsm-commerce-sandbox/app
+EnvironmentFile=%h/jsm-commerce-sandbox/config/sandbox.env
+ExecStart=%h/jsm-commerce-sandbox/app/deploy/randy_commerce/maintenance.sh
+UMask=0077
+NoNewPrivileges=true
