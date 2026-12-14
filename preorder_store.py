@@ -1,5 +1,6 @@
 """Cookbook checkout adapter over the shared, persistent SQLite commerce store."""
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -15,6 +16,12 @@ def initialize(path):
     commerce.initialize(path)
     with closing(connect(path)) as db:
         db.executescript('''
+        CREATE TABLE IF NOT EXISTS product_details (
+          product_id TEXT PRIMARY KEY REFERENCES products(id), description TEXT NOT NULL DEFAULT '', image_path TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS variant_details (
+          sku TEXT PRIMARY KEY REFERENCES variants(sku), isbn TEXT NOT NULL DEFAULT '', tax_class TEXT NOT NULL DEFAULT 'taxable_goods');
+        CREATE TABLE IF NOT EXISTS catalog_audit (
+          id INTEGER PRIMARY KEY, sku TEXT NOT NULL, action TEXT NOT NULL, details TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tax_quotes (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), quote_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS payments (
@@ -79,7 +86,8 @@ def get_order(path, order_id):
         for sku in SKUS:
             result[sku] = 0
             result[sku + '_unit_cents'] = 0
-        for item in db.execute('SELECT * FROM order_items WHERE order_id=?', (str(order_id),)):
+        result['items'] = [dict(item) for item in db.execute('SELECT * FROM order_items WHERE order_id=? ORDER BY sku', (str(order_id),))]
+        for item in result['items']:
             if item['sku'] in SKUS:
                 result[item['sku']] = item['quantity']
                 result[item['sku'] + '_unit_cents'] = item['unit_cents']
@@ -297,3 +305,62 @@ def deliver_notification(path, notification_id, transport):
         raise
     with closing(connect(path)) as db:
         db.execute("UPDATE notifications SET status='sent' WHERE id=? AND status='sending'",(notification_id,))
+
+
+def create_cart_reservation(path, items, customer):
+    reservation = commerce.reserve(path, items, customer)
+    return get_order(path, reservation['id'])
+
+
+def product_catalog(path, include_inactive=False):
+    expire_pending(path)
+    with closing(connect(path)) as db:
+        query = """SELECT v.*,p.name AS product_name,p.active AS product_active,
+          COALESCE(d.description,'') AS description,COALESCE(d.image_path,'') AS image_path,
+          COALESCE(vd.isbn,'') AS isbn,COALESCE(vd.tax_class,'taxable_goods') AS tax_class,
+          COALESCE(s.on_hand,0) AS on_hand,
+          COALESCE((SELECT SUM(i.quantity) FROM order_items i JOIN orders o ON o.id=i.order_id
+          WHERE i.sku=v.sku AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')),0) AS allocated
+          FROM variants v JOIN products p ON p.id=v.product_id
+          LEFT JOIN product_details d ON d.product_id=p.id LEFT JOIN variant_details vd ON vd.sku=v.sku
+          LEFT JOIN physical_stock s ON s.sku=v.sku"""
+        if not include_inactive: query += ' WHERE v.active=1 AND p.active=1'
+        return [dict(row) for row in db.execute(query + ' ORDER BY p.name,v.name')]
+
+
+def save_product(path, *, product_id, product_name, sku, variant_name, price_cents, capacity,
+                 purchase_type, commitment, on_hand, description='', image_path='', isbn='', active=True):
+    # Only taxable tangible goods and the existing US shipping policy are supported.
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', product_id) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', sku):
+        raise ValueError('Use letters, numbers, hyphens or underscores for product ID and SKU')
+    if not all(isinstance(v,str) and v.strip() and len(v)<=200 for v in (product_name,variant_name,commitment)):
+        raise ValueError('Name, variant and fulfillment commitment are required')
+    if any(type(x) is not int or x < 0 or x > 10000000 for x in (price_cents,capacity,on_hand)) or price_cents==0:
+        raise ValueError('Enter valid price and inventory')
+    if purchase_type not in ('retail','preorder') or type(active) is not bool:
+        raise ValueError('Invalid availability')
+    if len(description)>2000 or len(isbn)>30 or len(image_path)>300 or (image_path and (not image_path.startswith('/static/') or '..' in image_path or '?' in image_path or '#' in image_path)):
+        raise ValueError('Invalid product details')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            old=db.execute('SELECT product_id FROM variants WHERE sku=?',(sku,)).fetchone()
+            if old and old['product_id']!=product_id: raise ValueError('SKU belongs to another product')
+            used=db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')",(sku,)).fetchone()[0]
+            if capacity < used: raise InventoryError('Capacity cannot be below existing commitments')
+            if purchase_type == 'retail':
+                unshipped=db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN fulfillment f ON f.order_id=o.id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded') AND f.order_id IS NULL",(sku,)).fetchone()[0]
+                if capacity - used > max(0,on_hand - unshipped): raise InventoryError('Retail capacity exceeds uncommitted physical stock')
+            db.execute('INSERT INTO products(id,name) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name',(product_id,product_name.strip()))
+            db.execute('INSERT INTO product_details VALUES (?,?,?) ON CONFLICT(product_id) DO UPDATE SET description=excluded.description,image_path=excluded.image_path',(product_id,description.strip(),image_path))
+            db.execute('''INSERT INTO variants(sku,product_id,name,price_cents,capacity,purchase_type,fulfillment_commitment,active)
+              VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(sku) DO UPDATE SET name=excluded.name,price_cents=excluded.price_cents,
+              capacity=excluded.capacity,purchase_type=excluded.purchase_type,fulfillment_commitment=excluded.fulfillment_commitment,active=excluded.active''',
+              (sku,product_id,variant_name.strip(),price_cents,capacity,purchase_type,commitment.strip(),int(active)))
+            db.execute("INSERT INTO variant_details(sku,isbn,tax_class) VALUES (?,?,'taxable_goods') ON CONFLICT(sku) DO UPDATE SET isbn=excluded.isbn",(sku,isbn.strip()))
+            db.execute('INSERT INTO physical_stock(sku,on_hand) VALUES (?,?) ON CONFLICT(sku) DO UPDATE SET on_hand=excluded.on_hand',(sku,on_hand))
+            details={'product_id':product_id,'price_cents':price_cents,'capacity':capacity,'allocated':used,'purchase_type':purchase_type,'on_hand':on_hand,'active':active}
+            db.execute('INSERT INTO catalog_audit(sku,action,details,created_at) VALUES (?,?,?,?)',(sku,'update' if old else 'create',json.dumps(details),datetime.now(timezone.utc).isoformat()))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise

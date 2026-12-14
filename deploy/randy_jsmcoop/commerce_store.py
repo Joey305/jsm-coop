@@ -40,6 +40,10 @@ def initialize(path):
             product_name TEXT NOT NULL, variant_name TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0),
             unit_cents INTEGER NOT NULL, purchase_type TEXT NOT NULL, fulfillment_commitment TEXT NOT NULL,
             PRIMARY KEY(order_id,sku));
+        CREATE TABLE IF NOT EXISTS physical_stock (
+            sku TEXT PRIMARY KEY REFERENCES variants(sku), on_hand INTEGER NOT NULL DEFAULT 0 CHECK(on_hand >= 0));
+        CREATE TABLE IF NOT EXISTS fulfillment (
+            order_id TEXT PRIMARY KEY REFERENCES orders(id), shipped_at TEXT, tracking_number TEXT NOT NULL DEFAULT '');
         CREATE INDEX IF NOT EXISTS order_status_idx ON orders(status,expires_at);
         ''')
         db.execute("INSERT OR IGNORE INTO products(id,name) VALUES ('cookbook','Diabetic Diets 2027')")
@@ -84,6 +88,11 @@ def reserve(path, items, customer, now=None):
                     WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')''', (sku,)).fetchone()[0]
                 if quantity > row['capacity'] - used:
                     raise Conflict('Insufficient inventory')
+                if row['purchase_type'] == 'retail':
+                    stock=db.execute('SELECT on_hand FROM physical_stock WHERE sku=?',(sku,)).fetchone()
+                    unshipped=db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id LEFT JOIN fulfillment f ON f.order_id=o.id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded') AND f.order_id IS NULL", (sku,)).fetchone()[0]
+                    if not stock or quantity > stock['on_hand'] - unshipped:
+                        raise Conflict('Insufficient physical inventory')
                 rows.append((row, quantity))
             subtotal = sum(row['price_cents'] * q for row, q in rows)
             shipping = 0 if subtotal >= 7500 else 795

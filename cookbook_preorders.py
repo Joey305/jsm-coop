@@ -1,13 +1,15 @@
 """Sandbox-only cookbook checkout. Production remains unavailable by design."""
 import base64
 import functools
+import csv
+import io
 import os
 import secrets
 from urllib.parse import urlparse
 
 import sqlite3
 import requests
-from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, session, url_for
 
 import preorder_store as store
 import sandbox_tax
@@ -76,14 +78,14 @@ def paypal_body(order):
         raise ValueError('A locked tax quote is required')
     items=[]
     cover_url = current_app.config['SITE_DOMAIN'].rstrip('/') + url_for('static', filename='images/cookbooks/diabetic-diets-cover.jpg')
-    for sku, title in [('paperback','Diabetic Diets 2027 Paperback'),('hardcover','Diabetic Diets 2027 Hardcover')]:
-        quantity=order[sku]
-        if quantity:
-            items.append({'name': title, 'sku': sku, 'quantity': str(quantity), 'category': 'PHYSICAL_GOODS', 'image_url': cover_url,
-                          'unit_amount': {'currency_code':'USD','value':money(order[sku + '_unit_cents'])}})
+    for item in order['items']:
+        entry={'name':(item['product_name']+' '+item['variant_name'])[:127], 'sku':item['sku'], 'quantity':str(item['quantity']), 'category':'PHYSICAL_GOODS', 'unit_amount':{'currency_code':'USD','value':money(item['unit_cents'])}}
+        if item['sku'] in ('paperback','hardcover'):
+            entry['image_url']=cover_url
+        items.append(entry)
     return {
         'intent': 'CAPTURE',
-        'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description':'Cookbook preorder; ships ' + order['shipping_window'], 'items':items,
+        'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description':'JSM Cooperative sandbox order', 'items':items,
             'amount': {'currency_code':'USD','value':money(order['total_cents']), 'breakdown': {
                 'item_total':{'currency_code':'USD','value':money(order['subtotal_cents'])},
                 'shipping':{'currency_code':'USD','value':money(order['shipping_cents'])},
@@ -169,36 +171,60 @@ def preorder():
             return render_template('cookbook_preorder_unavailable.html'),503
         return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token())
     csrf_check()
+    try:
+        items={'paperback':int(request.form.get('paperback','0')), 'hardcover':int(request.form.get('hardcover','0'))}
+        return submit_cart(cfg,{sku:q for sku,q in items.items() if q})
+    except ValueError as exc:
+        flash(str(exc),'error')
+        return redirect(url_for('cookbook_preorders.preorder'))
+    except (sqlite3.Error, RuntimeError):
+        current_app.logger.exception('Could not reserve sandbox order')
+        return render_template('cookbook_preorder_unavailable.html'),503
+
+
+@bp.route('/shop/', methods=['GET','POST'])
+def shop():
+    cfg=settings()
+    if not ready(cfg): return render_template('cookbook_preorder_unavailable.html'),503
+    try:
+        products=store.product_catalog(cfg['database'])
+        if request.method=='GET':
+            return render_template('commerce_shop.html',products=products,money=money,csrf=csrf_token())
+        csrf_check()
+        items={}
+        for product in products:
+            quantity=int(request.form.get('qty_'+product['sku'],'0'))
+            if quantity: items[product['sku']]=quantity
+        return submit_cart(cfg,items)
+    except (ValueError,store.InventoryError) as exc:
+        flash(str(exc),'error')
+        return redirect(url_for('cookbook_preorders.shop'))
+    except (sqlite3.Error,RuntimeError):
+        current_app.logger.exception('Sandbox catalog unavailable')
+        return render_template('cookbook_preorder_unavailable.html'),503
+
+
+def submit_cart(cfg, items):
     if session.get('cookbook_order_id'):
         existing=owned_order(cfg)
         if existing['status'] == 'pending' and existing['paypal_order_id']:
             flash('Please cancel your earlier checkout before starting a new one.','info')
             return redirect(url_for('cookbook_preorders.cancelled'))
-        if existing['status'] == 'pending' and not existing['paypal_order_id'] and existing['tax_quote']:
+        if existing['status'] == 'pending' and existing['tax_quote']:
             return redirect(url_for('cookbook_preorders.quote_review'))
         if existing['status'] in ('pending','capture_in_progress','payment_uncertain'):
             return render_template('cookbook_preorder_review.html',order=existing),409
-    try:
-        paperback=int(request.form.get('paperback','0'))
-        hardcover=int(request.form.get('hardcover','0'))
-        country=request.form.get('country','')
-        if country != 'US':
-            raise ValueError('Preorders currently ship to United States addresses only.')
-        customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':request.form.get('state',''), 'postal_code':request.form.get('postal_code',''), 'country':country}}
-        order=store.create_reservation(cfg['database'], paperback, hardcover, customer)
-    except (ValueError, store.InventoryError) as exc:
-        flash(str(exc),'error')
-        return redirect(url_for('cookbook_preorders.preorder'))
-    except (sqlite3.Error, RuntimeError):
-        current_app.logger.exception('Could not reserve cookbook preorder')
-        return render_template('cookbook_preorder_unavailable.html'),503
+    country=request.form.get('country','')
+    if country != 'US': raise ValueError('Orders currently ship to United States addresses only.')
+    customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':request.form.get('state',''), 'postal_code':request.form.get('postal_code',''), 'country':country}}
+    order=store.create_cart_reservation(cfg['database'],items,customer)
     try:
         quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''))
         store.save_tax_quote(cfg['database'], order['id'], quote)
     except (sandbox_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])
         flash('We could not calculate a reliable sandbox tax quote for this address.', 'error')
-        return redirect(url_for('cookbook_preorders.preorder'))
+        return redirect(url_for('cookbook_preorders.shop'))
     session['cookbook_order_id'] = order['id']
     return redirect(url_for('cookbook_preorders.quote_review'), 303)
 
@@ -468,3 +494,43 @@ def admin():
     except (sqlite3.Error,RuntimeError):
         current_app.logger.exception('Cookbook preorder admin unavailable')
         return render_template('cookbook_preorder_unavailable.html'),503
+
+
+@bp.route('/admin/commerce/products/', methods=['GET','POST'])
+@admin_access
+def manage_products():
+    cfg=settings()
+    if not cfg['database']: abort(503)
+    if request.method=='POST':
+        expected=session.get('admin_csrf_token',''); submitted=request.form.get('csrf_token','')
+        if not expected or not secrets.compare_digest(expected,submitted): abort(400)
+        try:
+            store.save_product(cfg['database'],product_id=request.form.get('product_id','').strip(),
+                product_name=request.form.get('product_name',''),sku=request.form.get('sku','').strip(),
+                variant_name=request.form.get('variant_name',''),price_cents=int(request.form.get('price_cents','')),
+                capacity=int(request.form.get('capacity','')),purchase_type=request.form.get('purchase_type',''),
+                commitment=request.form.get('commitment',''),on_hand=int(request.form.get('on_hand','')),
+                description=request.form.get('description',''),image_path=request.form.get('image_path',''),
+                isbn=request.form.get('isbn',''),active=request.form.get('active')=='1')
+            flash('Product saved. Existing order snapshots and allocations remain in place.','success')
+        except (ValueError,store.InventoryError,sqlite3.Error) as exc:
+            current_app.logger.warning('Catalog update rejected: %s',type(exc).__name__)
+            flash('Product could not be saved. Check the fields and existing commitments.','error')
+        return redirect(url_for('cookbook_preorders.manage_products'))
+    return render_template('admin/commerce_products.html',products=store.product_catalog(cfg['database'],include_inactive=True),money=money)
+
+
+@bp.get('/admin/commerce/orders.csv')
+@admin_access
+def export_orders():
+    cfg=settings()
+    if not cfg['database']: abort(503)
+    buffer=io.StringIO(newline='')
+    writer=csv.writer(buffer)
+    writer.writerow(['order_id','created_at','status','merchandise_cents','shipping_cents','tax_cents','total_cents','jurisdiction','capture_id'])
+    def safe(value):
+        value=str(value or '')
+        return "'"+value if value.lstrip().startswith(('=','+','-','@')) else value
+    for order in store.orders(cfg['database']):
+        writer.writerow([safe(order['id']),order['created_at'].isoformat(),safe(order['status']),order['subtotal_cents'],order['shipping_cents'],order['tax_cents'],order['total_cents'],safe((order['tax_quote'] or {}).get('jurisdiction','')),safe(order['capture_id'])])
+    return Response(buffer.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename="sandbox-orders.csv"'})

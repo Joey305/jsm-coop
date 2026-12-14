@@ -198,7 +198,60 @@ class CheckoutTests(unittest.TestCase):
         finally:
             ADDRESS['address_line_1']='1 Test St'
 
+    def test_admin_creates_retail_product_and_storefront_sells_it(self):
+        with patch.dict(os.environ, {'ADMIN_PASSWORD':'sandbox-password'}):
+            with self.client.session_transaction() as session:
+                session['admin_logged_in']=True; session['admin_csrf_token']='admin-token'
+            product={'csrf_token':'admin-token','product_id':'journal','product_name':'Wellness Journal','sku':'journal-a','variant_name':'Standard','price_cents':'1999','capacity':'5','purchase_type':'retail','commitment':'Ships in two business days','on_hand':'5','description':'A paper journal','isbn':'12345','active':'1'}
+            response=self.client.post('/admin/commerce/products/',data=product)
+            self.assertEqual(response.status_code,302)
+            self.assertIn(b'Wellness Journal',self.client.get('/admin/commerce/products/').data)
+            self.assertEqual(self.client.post('/admin/commerce/products/',data={**product,'csrf_token':'wrong'}).status_code,400)
+        html=self.client.get('/shop/').data
+        self.assertIn(b'Wellness Journal',html)
+        self.assertRegex(html,rb'name="qty_journal-a"[^>]*max="5"')
+        csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
+        response=self.client.post('/shop/',data={**FORM,'qty_journal-a':'1','csrf_token':csrf})
+        self.assertEqual(response.status_code,303)
+        self.assertIn(b'29.90',self.client.get(response.location).data)
+        self.assertEqual(self.client.post(response.location,data={'csrf_token':csrf}).status_code,303)
+        self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
+        self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
+        order=store.orders(self.path)[0]
+        self.assertEqual((order['status'],order['items'][0]['sku'],order['items'][0]['unit_cents'],order['items'][0]['purchase_type']),('paid','journal-a',1999,'retail'))
+        self.assertEqual(order['items'][0]['fulfillment_commitment'],'Ships in two business days')
+        self.assertIn(b'Wellness Journal',self.client.get('/books/diabetic-diets-2027/preorder/complete/').data)
+        store.mark_shipped(self.path,order['id'],'TRACK123')
+        self.assertEqual(next(p for p in store.product_catalog(self.path) if p['sku']=='journal-a')['on_hand'],4)
+        with patch.dict(os.environ, {'ADMIN_PASSWORD':'sandbox-password'}):
+            report=self.client.get('/admin/commerce/orders.csv')
+            self.assertEqual(report.status_code,200)
+            self.assertIn(order['id'].encode(),report.data)
+            self.assertIn(b'merchandise_cents,shipping_cents,tax_cents',report.data)
+
+    def test_concurrent_retail_cannot_exceed_physical_stock(self):
+        customer={'name':'Buyer','email':'x@example.test','address':{'line1':'1 Main','city':'Tampa','state':'FL','postal_code':'33602','country':'US'}}
+        store.save_product(self.path,product_id='stock',product_name='Stock',sku='stock-a',variant_name='Standard',price_cents=1500,capacity=5,purchase_type='retail',commitment='Ships soon',on_hand=5)
+        def buy(_):
+            try: store.create_cart_reservation(self.path,{'stock-a':1},customer); return 1
+            except store.InventoryError: return 0
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            self.assertEqual(sum(pool.map(buy,range(6))),5)
+
+    def test_preorder_to_retail_keeps_commitments_and_snapshots(self):
+        customer={'name':'Buyer','email':'x@example.test','address':{'line1':'1 Main','city':'Tampa','state':'FL','postal_code':'33602','country':'US'}}
+        details=dict(product_id='new',product_name='New Product',sku='new-a',variant_name='Standard',price_cents=1000,capacity=5,purchase_type='preorder',commitment='Ships in January',on_hand=0)
+        store.save_product(self.path,**details)
+        order=store.create_cart_reservation(self.path,{'new-a':2},customer)
+        store.save_product(self.path,**{**details,'purchase_type':'retail','price_cents':1500,'capacity':2,'on_hand':0,'commitment':'Ships promptly'})
+        self.assertEqual(store.get_order(self.path,order['id'])['items'][0]['purchase_type'],'preorder')
+        self.assertEqual(store.get_order(self.path,order['id'])['items'][0]['unit_cents'],1000)
+        with self.assertRaises(store.InventoryError): store.create_cart_reservation(self.path,{'new-a':1},customer)
+        with self.assertRaises(store.InventoryError): store.save_product(self.path,**{**details,'purchase_type':'retail','capacity':3,'on_hand':0})
+
     def test_live_disabled_and_signed_book_unchanged(self):
         with patch.dict(site.app.config,{'COOKBOOK_PREORDER_MODE':'live'}):
             self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/').status_code,503)
+        self.assertEqual(self.client.get('/admin/commerce/products/').status_code,302)
+        self.assertEqual(self.client.get('/admin/commerce/orders.csv').status_code,302)
         self.assertEqual(site.DEFAULT_SIGNED_BOOK_PAYMENT_LINK,'https://www.paypal.com/ncp/payment/SLQDNTABMS9JS')
