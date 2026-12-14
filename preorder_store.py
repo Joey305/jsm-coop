@@ -34,12 +34,14 @@ CREATE TABLE IF NOT EXISTS cookbook_preorders (
   paypal_order_id TEXT UNIQUE,
   capture_id TEXT UNIQUE,
   buyer JSONB,
+  approved_shipping JSONB,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   paid_at TIMESTAMPTZ,
   shipped_at TIMESTAMPTZ,
   tracking_number TEXT NOT NULL DEFAULT '',
   CHECK (paperback + hardcover > 0)
 );
+ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS approved_shipping JSONB;
 CREATE INDEX IF NOT EXISTS cookbook_preorders_status_idx ON cookbook_preorders(status);
 '''
 

@@ -115,6 +115,28 @@ def owned_order(cfg):
     return row
 
 
+def approved_shipping(payload, order):
+    """Verify the provider's approval and return its complete destination.
+
+    This is a sandbox review snapshot, not an address validation or a tax quote.
+    """
+    units = payload.get('purchase_units') or []
+    if (payload.get('id') != order['paypal_order_id'] or payload.get('status') != 'APPROVED'
+            or len(units) != 1 or units[0].get('custom_id') != str(order['id'])):
+        raise ValueError('PayPal approval does not match reservation')
+    amount = units[0].get('amount') or {}
+    shipping = units[0].get('shipping') or {}
+    address = shipping.get('address') or {}
+    name = (shipping.get('name') or {}).get('full_name')
+    fields = ('address_line_1', 'admin_area_2', 'admin_area_1', 'postal_code', 'country_code')
+    if (amount.get('currency_code') != 'USD' or amount.get('value') != money(order['total_cents'])
+            or address.get('country_code') != order['country'] or not name
+            or any(not isinstance(address.get(key), str) or not address[key].strip() for key in fields)):
+        raise ValueError('PayPal amount or shipping details do not match')
+    return {'name': name, 'address': {key: address.get(key, '') for key in
+            ('address_line_1', 'address_line_2', 'admin_area_2', 'admin_area_1', 'postal_code', 'country_code')}}
+
+
 @bp.after_request
 def private_headers(response):
     response.headers['Cache-Control'] = 'no-store'
@@ -185,7 +207,20 @@ def approved():
         return redirect(url_for('cookbook_preorders.complete'))
     if order['status'] != 'checkout_ready':
         return render_template('cookbook_preorder_review.html',order=order),409
-    return render_template('cookbook_preorder_confirm.html',order=order,csrf=csrf_token(),money=money)
+    try:
+        with store.connect(cfg['database']) as conn:
+            order = conn.execute('SELECT * FROM cookbook_preorders WHERE id=%s FOR UPDATE', (order['id'],)).fetchone()
+            if order['status'] != 'checkout_ready':
+                return render_template('cookbook_preorder_review.html', order=order), 409
+            remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
+            shipping = approved_shipping(remote, order)
+            if order['approved_shipping'] and order['approved_shipping'] != shipping:
+                raise ValueError('Shipping destination changed after review')
+            conn.execute('UPDATE cookbook_preorders SET approved_shipping=%s WHERE id=%s', (Jsonb(shipping), order['id']))
+    except (requests.RequestException, KeyError, ValueError, psycopg.Error):
+        current_app.logger.warning('Sandbox preorder review could not be verified')
+        return render_template('cookbook_preorder_review.html', order=order), 409
+    return render_template('cookbook_preorder_confirm.html',order=order,shipping=shipping,csrf=csrf_token(),money=money)
 
 
 def verified_capture(payload, order):
@@ -200,6 +235,12 @@ def verified_capture(payload, order):
             or not all(address.get(key) for key in ('address_line_1','admin_area_2','postal_code'))
             or not (ship.get('name') or {}).get('full_name')):
         raise ValueError('Shipping details are incomplete or country changed')
+    if order.get('approved_shipping'):
+        destination = {'name': (ship.get('name') or {}).get('full_name'),
+                       'address': {key: address.get(key, '') for key in
+                                   ('address_line_1', 'address_line_2', 'admin_area_2', 'admin_area_1', 'postal_code', 'country_code')}}
+        if destination != order['approved_shipping']:
+            raise ValueError('Captured shipping destination differs from the reviewed destination')
     captures=units[0].get('payments',{}).get('captures',[])
     if len(captures)!=1:
         raise ValueError('Expected one capture')
@@ -230,16 +271,9 @@ def capture():
                 return render_template('cookbook_preorder_review.html',order=order),409
             try:
                 remote=paypal(cfg,'GET','/v2/checkout/orders/'+order['paypal_order_id'])
-                units=remote.get('purchase_units') or []
-                address=(units[0].get('shipping') or {}).get('address',{}) if len(units)==1 else {}
-                remote_amount=(units[0].get('amount') or {}) if len(units)==1 else {}
-                if (remote.get('id') != order['paypal_order_id'] or remote.get('status') != 'APPROVED'
-                        or len(units)!=1 or units[0].get('custom_id') != str(order['id'])
-                        or remote_amount.get('currency_code') != 'USD'
-                        or remote_amount.get('value') != money(order['total_cents'])
-                        or address.get('country_code') != order['country']
-                        or not all(address.get(key) for key in ('address_line_1','admin_area_2','postal_code'))):
-                    raise ValueError('PayPal approval, amount or destination does not match')
+                shipping = approved_shipping(remote, order)
+                if not order['approved_shipping'] or shipping != order['approved_shipping']:
+                    raise ValueError('Shipping destination was not reviewed or has changed')
             except (requests.RequestException, KeyError, ValueError):
                 current_app.logger.warning('Sandbox preorder approval could not be verified')
                 return render_template('cookbook_preorder_review.html',order=order),409

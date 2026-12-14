@@ -94,10 +94,10 @@ def test_confirmed_capture_is_idempotent_and_shipping_reduces_on_hand(client,dat
             return {'id':'ORDER123','links':[{'rel':'payer-action','href':'https://www.sandbox.paypal.com/checkoutnow?token=ORDER123'}]}
         if method=='GET':
             order=store.orders(database)[0]
-            return {'id':order['paypal_order_id'],'status':'APPROVED','purchase_units':[{'custom_id':str(order['id']),'amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])},'shipping':{'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','postal_code':'33032'}}}]}
+            return {'id':order['paypal_order_id'],'status':'APPROVED','purchase_units':[{'custom_id':str(order['id']),'amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])},'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}}}]}
         order=store.orders(database)[0]
         return {'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':str(order['id']),
-          'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','postal_code':'33032'}},
+          'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}},
           'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'81.95'}}]}}]}
     monkeypatch.setattr(checkout,'paypal',fake_paypal)
     response=client.get('/books/diabetic-diets-2027/preorder/')
@@ -129,12 +129,13 @@ def test_uncertain_capture_does_not_release_allocation(client,database,monkeypat
             return {'id':'ORDER2','links':[{'rel':'payer-action','href':'https://www.sandbox.paypal.com/checkoutnow?token=ORDER2'}]}
         if method=='GET':
             order=store.orders(database)[0]
-            return {'id':order['paypal_order_id'],'status':'APPROVED','purchase_units':[{'custom_id':str(order['id']),'amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])},'shipping':{'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','postal_code':'33032'}}}]}
+            return {'id':order['paypal_order_id'],'status':'APPROVED','purchase_units':[{'custom_id':str(order['id']),'amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])},'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}}}]}
         raise requests.Timeout()
     monkeypatch.setattr(checkout,'paypal',fake)
     html=client.get('/books/diabetic-diets-2027/preorder/').data
     csrf=re.search(rb'name="csrf_token" value="([^"]+)"',html).group(1).decode()
     client.post('/books/diabetic-diets-2027/preorder/',data={'csrf_token':csrf,'paperback':'0','hardcover':'1','country':'US'})
+    assert client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER2').status_code == 200
     assert client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code==409
     assert store.orders(database)[0]['status']=='payment_uncertain'
     assert client.post('/books/diabetic-diets-2027/preorder/cancelled/',data={'csrf_token':csrf}).status_code==409
@@ -158,7 +159,7 @@ def test_mismatched_approved_amount_never_captures(client,database,monkeypatch):
             return {'id':'ORDER3','links':[{'rel':'payer-action','href':'https://www.sandbox.paypal.com/checkoutnow?token=ORDER3'}]}
         if method=='GET':
             order=store.orders(database)[0]
-            return {'id':'ORDER3','status':'APPROVED','purchase_units':[{'custom_id':str(order['id']),'amount':{'currency_code':'USD','value':'0.01'},'shipping':{'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','postal_code':'33032'}}}]}
+            return {'id':'ORDER3','status':'APPROVED','purchase_units':[{'custom_id':str(order['id']),'amount':{'currency_code':'USD','value':'0.01'},'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}}}]}
         capture_calls.append(path)
         raise AssertionError('A mismatched amount must never reach capture')
     monkeypatch.setattr(checkout,'paypal',fake)
@@ -168,6 +169,31 @@ def test_mismatched_approved_amount_never_captures(client,database,monkeypatch):
     assert client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code==409
     assert capture_calls == []
     assert store.inventory(database)['paperback']['remaining']==99
+
+
+def test_changed_address_after_review_never_captures(client, database, monkeypatch):
+    state = {'street': '1 Test St', 'captures': 0}
+    def fake(cfg, method, path, **kwargs):
+        if path == '/v2/checkout/orders':
+            return {'id': 'ORDERADDR', 'links': [{'rel': 'payer-action', 'href': 'https://www.sandbox.paypal.com/checkoutnow?token=ORDERADDR'}]}
+        if method == 'GET':
+            order = store.orders(database)[0]
+            return {'id': 'ORDERADDR', 'status': 'APPROVED', 'purchase_units': [{
+                'custom_id': str(order['id']), 'amount': {'currency_code': 'USD', 'value': '39.95'},
+                'shipping': {'name': {'full_name': 'Test Buyer'}, 'address': {
+                    'address_line_1': state['street'], 'admin_area_2': 'Miami',
+                    'admin_area_1': 'FL', 'postal_code': '33032', 'country_code': 'US'}}}]}
+        state['captures'] += 1
+        raise AssertionError('Changed address must not be captured')
+    monkeypatch.setattr(checkout, 'paypal', fake)
+    html = client.get('/books/diabetic-diets-2027/preorder/').data
+    csrf = re.search(rb'name="csrf_token" value="([^"]+)"', html).group(1).decode()
+    client.post('/books/diabetic-diets-2027/preorder/', data={'csrf_token': csrf, 'paperback': '1', 'hardcover': '0', 'country': 'US'})
+    review = client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDERADDR')
+    assert review.status_code == 200 and b'1 Test St' in review.data
+    state['street'] = '2 Different St'
+    assert client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token': csrf}).status_code == 409
+    assert state['captures'] == 0
 
 
 def test_cancel_requires_csrf_and_provider_confirmation(client,database,monkeypatch):
@@ -213,7 +239,7 @@ def test_webhook_requires_provider_verification_and_reconciles_once(database,cli
         if 'verify-webhook-signature' in path:
             return {'verification_status':'SUCCESS' if state['verified'] else 'FAILURE'}
         return {'id':'ORDER6','status':'COMPLETED','purchase_units':[{'custom_id':str(order['id']),
-          'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','postal_code':'33032'}},
+          'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}},
           'payments':{'captures':[{'id':'CAP6','status':'COMPLETED','amount':{'currency_code':'USD','value':'39.95'}}]}}]}
     monkeypatch.setattr(checkout,'paypal',fake)
     event={'event_type':'PAYMENT.CAPTURE.COMPLETED','resource':{'id':'CAP6','supplementary_data':{'related_ids':{'order_id':'ORDER6'}}}}
