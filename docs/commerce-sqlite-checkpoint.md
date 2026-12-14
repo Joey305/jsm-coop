@@ -1,0 +1,9 @@
+# SQLite commerce development checkpoint
+
+This is a development foundation, not a working checkout or a deployment. The existing website and PayPal flow still use PostgreSQL. No live payments are enabled by this component. Do not register these endpoints on a public service or use them for real customers yet.
+
+`deploy/randy_jsmcoop/commerce_store.py` uses a separate persistent SQLite file, serializes allocation with `BEGIN IMMEDIATE`, and snapshots prices and fulfillment commitments. A pending order has no total until tax is determined. Pending orders expire on a later reservation; capture-in-progress and uncertain payments do not expire. Payment initiation, provider reconciliation, refunds, customer notifications, admin and storefront integration are not implemented. The order endpoint is not yet idempotent; callers must not retry ambiguous requests automatically. The existing cookbook-only SQLite prototype remains separate; its existing records are not migrated.
+
+For isolated development only, initialize a dedicated absolute path with `python -c 'from deploy.randy_jsmcoop.commerce_store import initialize; initialize("/absolute/path/to/jsm_commerce.sqlite3")'`. A future RANDY deployment would register `commerce_routes.create_blueprint()` on its Flask application and configure `JSM_COMMERCE_DB_PATH` and a strong, separate `JSM_COMMERCE_API_TOKEN`. Require private network access and HTTPS; do not reuse analytics credentials. The actual RANDY application and its authentication configuration were not accessible in this environment, so this is not a verified deployment procedure. Establish access controls, backups, audit logging, schema migration, idempotency, tax and payment handling before deployment.
+
+Run isolated tests with `.venv/bin/python -m unittest discover -s tests -p 'test_commerce_store.py' -v`. Tests use temporary databases and simulated HTTP requests; they are not PayPal sandbox transactions.
