@@ -55,13 +55,37 @@ class CommerceTests(unittest.TestCase):
         client = app.test_client()
         with patch.dict(os.environ, {'JSM_COMMERCE_DB_PATH':str(self.path), 'JSM_COMMERCE_API_TOKEN':'secret'}):
             self.assertEqual(client.get('/jsm-coop/commerce/catalog').status_code, 401)
-            headers = {'Authorization':'Bearer secret'}
+            headers = {'Authorization':'Bearer secret', 'Idempotency-Key':'checkout-123'}
             self.assertEqual(client.get('/jsm-coop/commerce/catalog', headers=headers).status_code, 200)
             response = client.post('/jsm-coop/commerce/orders', headers=headers, json={'items':{'paperback':1},'customer':CUSTOMER})
             self.assertEqual(response.status_code, 201)
             self.assertIsNone(response.json['order']['total_cents'])
         with sqlite3.connect(self.path) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM orders').fetchone()[0], 1)
+
+    def test_idempotent_concurrent_reservations_survive_restart(self):
+        def attempt(_):
+            return store.reserve(self.path,{'hardcover':1},CUSTOMER,idempotency_key='safe-request-123')
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            orders=list(pool.map(attempt,range(12)))
+        self.assertEqual(len({order['id'] for order in orders}),1)
+        store.initialize(self.path)
+        self.assertEqual(store.reserve(self.path,{'hardcover':1},CUSTOMER,idempotency_key='safe-request-123')['id'],orders[0]['id'])
+        with self.assertRaises(store.Conflict):
+            store.reserve(self.path,{'hardcover':2},CUSTOMER,idempotency_key='safe-request-123')
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM orders').fetchone()[0],1)
+
+    def test_api_replay_and_key_conflict(self):
+        app=Flask(__name__); app.register_blueprint(create_blueprint()); client=app.test_client()
+        with patch.dict(os.environ,{'JSM_COMMERCE_DB_PATH':str(self.path),'JSM_COMMERCE_API_TOKEN':'secret'}):
+            headers={'Authorization':'Bearer secret','Idempotency-Key':'request-abc'}
+            data={'items':{'paperback':1},'customer':CUSTOMER}
+            first=client.post('/jsm-coop/commerce/orders',headers=headers,json=data)
+            second=client.post('/jsm-coop/commerce/orders',headers=headers,json=data)
+            self.assertEqual(first.status_code,201); self.assertEqual(second.json,first.json)
+            self.assertEqual(client.post('/jsm-coop/commerce/orders',headers=headers,json={**data,'items':{'paperback':2}}).status_code,409)
+            self.assertEqual(client.post('/jsm-coop/commerce/orders',headers={'Authorization':'Bearer secret'},json=data).status_code,400)
 
     def test_analytics_database_rejected(self):
         with self.assertRaises(ValueError):

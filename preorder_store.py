@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from deploy.randy_jsmcoop import commerce_store as commerce
 from deploy.randy_jsmcoop.cookbook_inventory import connect
 
@@ -364,3 +364,56 @@ def save_product(path, *, product_id, product_name, sku, variant_name, price_cen
             db.commit()
         except BaseException:
             db.rollback(); raise
+
+
+def shipping_settings(path):
+    with closing(connect(path)) as db:
+        values={row['key']:row['value'] for row in db.execute('SELECT key,value FROM commerce_settings')}
+    if set(values) != {'shipping_cents','free_shipping_threshold_cents'}:
+        raise RuntimeError('Shipping settings unavailable')
+    return values
+
+
+def set_shipping_settings(path, shipping_cents, free_shipping_threshold_cents):
+    if any(type(value) is not int or not 0 <= value <= 10000000 for value in (shipping_cents,free_shipping_threshold_cents)):
+        raise ValueError('Invalid shipping settings')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            for key,value in (('shipping_cents',shipping_cents),('free_shipping_threshold_cents',free_shipping_threshold_cents)):
+                db.execute('UPDATE commerce_settings SET value=? WHERE key=?',(value,key))
+            db.execute('INSERT INTO catalog_audit(sku,action,details,created_at) VALUES (?,?,?,?)',('', 'shipping_settings', json.dumps({'shipping_cents':shipping_cents,'free_shipping_threshold_cents':free_shipping_threshold_cents}),datetime.now(timezone.utc).isoformat()))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def report_rows(path, *, start=None, end=None, status=None, sku=None, jurisdiction=None):
+    """Stream order-level financial snapshots; customer details are omitted."""
+    clauses=[]; values=[]
+    if start:
+        date.fromisoformat(start)
+        clauses.append('o.created_at >= ?'); values.append(start+'T00:00:00+00:00')
+    if end:
+        end_date=date.fromisoformat(end)
+        clauses.append('o.created_at < ?'); values.append((end_date+timedelta(days=1)).isoformat()+'T00:00:00+00:00')
+    if start and end and start>end: raise ValueError('Start date must not follow end date')
+    if status:
+        if status not in ('pending','capture_in_progress','payment_uncertain','paid','shipped','cancelled','refunded'): raise ValueError('Invalid status')
+        if status=='shipped': clauses.append('f.order_id IS NOT NULL')
+        elif status=='paid': clauses.append("o.status='paid' AND f.order_id IS NULL")
+        else: clauses.append('o.status=?'); values.append(status)
+    if sku:
+        if len(sku)>64: raise ValueError('Invalid SKU')
+        clauses.append('EXISTS (SELECT 1 FROM order_items i WHERE i.order_id=o.id AND i.sku=?)'); values.append(sku)
+    if jurisdiction:
+        if len(jurisdiction)>100: raise ValueError('Invalid jurisdiction')
+        clauses.append("json_extract(q.quote_json,'$.jurisdiction')=?"); values.append(jurisdiction)
+    query='''SELECT o.id,o.created_at,CASE WHEN f.order_id IS NOT NULL THEN 'shipped' ELSE o.status END AS display_status,
+        o.subtotal_cents,o.shipping_cents,o.tax_cents,o.total_cents,q.quote_json,p.capture_id
+        FROM orders o LEFT JOIN fulfillment f ON f.order_id=o.id LEFT JOIN tax_quotes q ON q.order_id=o.id
+        LEFT JOIN payments p ON p.order_id=o.id'''
+    if clauses: query+=' WHERE '+' AND '.join(clauses)
+    query+=' ORDER BY o.created_at DESC,o.id DESC'
+    with closing(connect(path)) as db:
+        for row in db.execute(query,values): yield dict(row)

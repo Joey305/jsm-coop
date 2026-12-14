@@ -29,8 +29,11 @@ def create_blueprint():
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return jsonify(error='Invalid request'), 400
+        key=request.headers.get('Idempotency-Key','')
+        if not key:
+            return jsonify(error='Idempotency-Key is required'), 400
         try:
-            result = store.reserve(os.environ['JSM_COMMERCE_DB_PATH'], data.get('items'), data.get('customer'))
+            result = store.reserve(os.environ['JSM_COMMERCE_DB_PATH'], data.get('items'), data.get('customer'), idempotency_key=key)
         except store.Conflict as exc:
             return jsonify(error=str(exc)), 409
         except ValueError as exc:

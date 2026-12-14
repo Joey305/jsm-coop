@@ -249,6 +249,32 @@ class CheckoutTests(unittest.TestCase):
         with self.assertRaises(store.InventoryError): store.create_cart_reservation(self.path,{'new-a':1},customer)
         with self.assertRaises(store.InventoryError): store.save_product(self.path,**{**details,'purchase_type':'retail','capacity':3,'on_hand':0})
 
+    def test_shipping_configuration_only_affects_future_orders(self):
+        customer={'name':'Buyer','email':'x@example.test','address':{'line1':'1 Main','city':'Tampa','state':'FL','postal_code':'33602','country':'US'}}
+        old=store.create_cart_reservation(self.path,{'paperback':1},customer)
+        with patch.dict(os.environ, {'ADMIN_PASSWORD':'sandbox-password'}):
+            with self.client.session_transaction() as session:
+                session['admin_logged_in']=True; session['admin_csrf_token']='admin-token'
+            self.assertEqual(self.client.post('/admin/commerce/shipping/',data={'csrf_token':'invalid','shipping_cents':'999','threshold_cents':'10000'}).status_code,400)
+            self.assertEqual(self.client.post('/admin/commerce/shipping/',data={'csrf_token':'admin-token','shipping_cents':'999','threshold_cents':'10000'}).status_code,302)
+        new=store.create_cart_reservation(self.path,{'paperback':1},customer)
+        self.assertEqual(store.get_order(self.path,old['id'])['shipping_cents'],795)
+        self.assertEqual(new['shipping_cents'],999)
+        self.assertIn(b'100.00',self.client.get('/shop/').data)
+
+    def test_order_export_includes_more_than_500_and_filters_dates(self):
+        import sqlite3
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO customers VALUES ('c','x@example.test','Buyer','{}')")
+            db.executemany("INSERT INTO orders VALUES (?, 'c','paid',100,0,0,100,?,?)",[(f'bulk-{i}', '2026-12-01T00:00:00+00:00', '2026-12-01T01:00:00+00:00') for i in range(501)])
+        with patch.dict(os.environ, {'ADMIN_PASSWORD':'sandbox-password'}):
+            with self.client.session_transaction() as session: session['admin_logged_in']=True
+            response=self.client.get('/admin/commerce/orders.csv?start=2026-12-01&end=2026-12-01')
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(len(response.data.decode().splitlines()),502)
+            self.assertEqual(self.client.get('/admin/commerce/orders.csv?start=not-a-date').status_code,400)
+            self.assertEqual(len(self.client.get('/admin/commerce/orders.csv?start=2026-12-02').data.decode().splitlines()),1)
+
     def test_live_disabled_and_signed_book_unchanged(self):
         with patch.dict(site.app.config,{'COOKBOOK_PREORDER_MODE':'live'}):
             self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/').status_code,503)

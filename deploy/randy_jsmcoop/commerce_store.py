@@ -1,5 +1,7 @@
 """Isolated SQLite commerce store. No payment processing is enabled here."""
 import json
+import hashlib
+import re
 import sqlite3
 import uuid
 from contextlib import closing
@@ -40,6 +42,11 @@ def initialize(path):
             product_name TEXT NOT NULL, variant_name TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0),
             unit_cents INTEGER NOT NULL, purchase_type TEXT NOT NULL, fulfillment_commitment TEXT NOT NULL,
             PRIMARY KEY(order_id,sku));
+        CREATE TABLE IF NOT EXISTS commerce_settings (
+            key TEXT PRIMARY KEY, value INTEGER NOT NULL CHECK(value >= 0));
+        INSERT OR IGNORE INTO commerce_settings VALUES ('shipping_cents',795),('free_shipping_threshold_cents',7500);
+        CREATE TABLE IF NOT EXISTS reservation_requests (
+            request_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, response_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS physical_stock (
             sku TEXT PRIMARY KEY REFERENCES variants(sku), on_hand INTEGER NOT NULL DEFAULT 0 CHECK(on_hand >= 0));
         CREATE TABLE IF NOT EXISTS fulfillment (
@@ -59,7 +66,7 @@ def catalog(path):
             JOIN products p ON p.id=v.product_id WHERE v.active=1 AND p.active=1 ORDER BY v.sku''')]
 
 
-def reserve(path, items, customer, now=None):
+def reserve(path, items, customer, now=None, *, idempotency_key=None):
     if not isinstance(items, dict) or not items or len(items) > 50:
         raise ValueError('Select at least one product')
     if any(not isinstance(sku, str) or type(q) is not int or not 1 <= q <= 100 for sku, q in items.items()):
@@ -69,6 +76,9 @@ def reserve(path, items, customer, now=None):
     address = customer.get('address')
     if not isinstance(address, dict) or not all(isinstance(address.get(k), str) and address[k].strip() and len(address[k]) <= 200 for k in ('line1','city','state','postal_code','country')) or address['country'].upper() != 'US':
         raise ValueError('A complete US shipping address is required')
+    if idempotency_key is not None and (not isinstance(idempotency_key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',idempotency_key)):
+        raise ValueError('Invalid idempotency key')
+    payload_hash=hashlib.sha256(json.dumps({'items':items,'customer':customer},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest() if idempotency_key else None
     now = now or datetime.now(timezone.utc)
     created = now.isoformat()
     expires = (now + timedelta(minutes=30)).isoformat()
@@ -76,6 +86,13 @@ def reserve(path, items, customer, now=None):
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
+            if idempotency_key:
+                prior=db.execute('SELECT payload_hash,response_json FROM reservation_requests WHERE request_key=?',(idempotency_key,)).fetchone()
+                if prior:
+                    if prior['payload_hash'] != payload_hash: raise Conflict('Idempotency key already used for a different request')
+                    result=json.loads(prior['response_json'])
+                    db.commit()
+                    return result
             # Only untouched pending orders may expire. Uncertain captures always retain inventory.
             db.execute("UPDATE orders SET status='cancelled' WHERE status='pending' AND expires_at <= ?", (created,))
             rows = []
@@ -95,13 +112,17 @@ def reserve(path, items, customer, now=None):
                         raise Conflict('Insufficient physical inventory')
                 rows.append((row, quantity))
             subtotal = sum(row['price_cents'] * q for row, q in rows)
-            shipping = 0 if subtotal >= 7500 else 795
+            settings={r['key']:r['value'] for r in db.execute('SELECT key,value FROM commerce_settings')}
+            shipping = 0 if subtotal >= settings['free_shipping_threshold_cents'] else settings['shipping_cents']
             db.execute('INSERT INTO customers VALUES (?,?,?,?)', (customer_id, customer['email'].strip(), customer['name'].strip(), json.dumps(address)))
             db.execute('INSERT INTO orders VALUES (?,?,?,?,?,?,?,?,?)', (order_id, customer_id, 'pending', subtotal, shipping, None, None, created, expires))
             for row, q in rows:
                 db.execute('INSERT INTO order_items VALUES (?,?,?,?,?,?,?,?)', (order_id, row['sku'], row['product_name'], row['name'], q, row['price_cents'], row['purchase_type'], row['fulfillment_commitment']))
+            result={'id': order_id, 'status': 'pending', 'subtotal_cents': subtotal, 'shipping_cents': shipping, 'tax_cents': None, 'total_cents': None, 'expires_at': expires}
+            if idempotency_key:
+                db.execute('INSERT INTO reservation_requests VALUES (?,?,?)',(idempotency_key,payload_hash,json.dumps(result)))
             db.commit()
-            return {'id': order_id, 'status': 'pending', 'subtotal_cents': subtotal, 'shipping_cents': shipping, 'tax_cents': None, 'total_cents': None, 'expires_at': expires}
+            return result
         except BaseException:
             db.rollback()
             raise

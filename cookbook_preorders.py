@@ -3,13 +3,14 @@ import base64
 import functools
 import csv
 import io
+import json
 import os
 import secrets
 from urllib.parse import urlparse
 
 import sqlite3
 import requests
-from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, session, stream_with_context, url_for
 
 import preorder_store as store
 import sandbox_tax
@@ -166,6 +167,9 @@ def preorder():
     if request.method == 'GET':
         try:
             available=store.inventory(cfg['database'])
+            shipping=store.shipping_settings(cfg['database'])
+            cfg['us_shipping']=shipping['shipping_cents']
+            cfg['free_shipping']=shipping['free_shipping_threshold_cents']
         except (sqlite3.Error, RuntimeError):
             current_app.logger.exception('Cookbook preorder inventory unavailable')
             return render_template('cookbook_preorder_unavailable.html'),503
@@ -189,7 +193,7 @@ def shop():
     try:
         products=store.product_catalog(cfg['database'])
         if request.method=='GET':
-            return render_template('commerce_shop.html',products=products,money=money,csrf=csrf_token())
+            return render_template('commerce_shop.html',products=products,money=money,csrf=csrf_token(),shipping=store.shipping_settings(cfg['database']))
         csrf_check()
         items={}
         for product in products:
@@ -525,12 +529,40 @@ def manage_products():
 def export_orders():
     cfg=settings()
     if not cfg['database']: abort(503)
-    buffer=io.StringIO(newline='')
-    writer=csv.writer(buffer)
-    writer.writerow(['order_id','created_at','status','merchandise_cents','shipping_cents','tax_cents','total_cents','jurisdiction','capture_id'])
+    filters={key:request.args.get(key,'').strip() for key in ('start','end','status','sku','jurisdiction')}
+    # Validate filters before sending response headers.
+    try:
+        rows=store.report_rows(cfg['database'],**filters)
+        first=next(rows,None)
+    except (ValueError,sqlite3.Error):
+        abort(400)
     def safe(value):
         value=str(value or '')
         return "'"+value if value.lstrip().startswith(('=','+','-','@')) else value
-    for order in store.orders(cfg['database']):
-        writer.writerow([safe(order['id']),order['created_at'].isoformat(),safe(order['status']),order['subtotal_cents'],order['shipping_cents'],order['tax_cents'],order['total_cents'],safe((order['tax_quote'] or {}).get('jurisdiction','')),safe(order['capture_id'])])
-    return Response(buffer.getvalue(),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename="sandbox-orders.csv"'})
+    def output():
+        buffer=io.StringIO(newline=''); writer=csv.writer(buffer)
+        writer.writerow(['order_id','created_at','status','merchandise_cents','shipping_cents','tax_cents','total_cents','jurisdiction','capture_id'])
+        yield buffer.getvalue(); buffer.seek(0); buffer.truncate(0)
+        from itertools import chain
+        for order in chain([first] if first else [],rows):
+            quote=json.loads(order['quote_json']) if order['quote_json'] else {}
+            writer.writerow([safe(order['id']),order['created_at'],safe(order['display_status']),order['subtotal_cents'],order['shipping_cents'],order['tax_cents'],order['total_cents'],safe(quote.get('jurisdiction','')),safe(order['capture_id'])])
+            yield buffer.getvalue(); buffer.seek(0); buffer.truncate(0)
+    return Response(stream_with_context(output()),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename="sandbox-orders.csv"'})
+
+
+@bp.route('/admin/commerce/shipping/', methods=['GET','POST'])
+@admin_access
+def manage_shipping():
+    cfg=settings()
+    if not cfg['database']: abort(503)
+    if request.method=='POST':
+        expected=session.get('admin_csrf_token',''); submitted=request.form.get('csrf_token','')
+        if not expected or not secrets.compare_digest(expected,submitted): abort(400)
+        try:
+            store.set_shipping_settings(cfg['database'],int(request.form.get('shipping_cents','')),int(request.form.get('threshold_cents','')))
+            flash('Shipping settings saved for future orders.','success')
+        except (ValueError,sqlite3.Error):
+            flash('Shipping settings could not be saved.','error')
+        return redirect(url_for('cookbook_preorders.manage_shipping'))
+    return render_template('admin/commerce_shipping.html',shipping=store.shipping_settings(cfg['database']),money=money)
