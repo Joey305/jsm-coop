@@ -193,7 +193,7 @@ def preorder():
         current_app.logger.exception('Could not reserve cookbook preorder')
         return render_template('cookbook_preorder_unavailable.html'),503
     try:
-        quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''))
+        quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''))
         store.save_tax_quote(cfg['database'], order['id'], quote)
     except (sandbox_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])

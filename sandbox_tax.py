@@ -14,7 +14,7 @@ class TaxUnavailable(ValueError):
     pass
 
 
-def quote(address, subtotal, shipping, *, reference_path=None, now=None):
+def quote(address, subtotal, shipping, *, reference_path=None, reference_path_2026=None, now=None):
     """Sandbox estimate: out-of-state nexus policy is not monitored."""
     if any(type(v) is not int or v < 0 for v in (subtotal,shipping)) or subtotal + shipping > 500000:
         raise TaxUnavailable('This order requires manual tax review.')
@@ -28,8 +28,9 @@ def quote(address, subtotal, shipping, *, reference_path=None, now=None):
     if year not in SOURCES:
         raise TaxUnavailable('A current sandbox tax table is not available.')
     try:
-        if not reference_path: raise AddressError('Reference database not configured')
-        found=lookup_reference(reference_path,address,effective_date)
+        selected_path = reference_path_2026 if year == 2026 and reference_path_2026 else reference_path
+        if not selected_path: raise AddressError('Reference database not configured')
+        found=lookup_reference(selected_path,address,effective_date)
         names={''.join(c for c in name.upper() if c.isalnum()):name for name in RATES_2027}
         county=names[''.join(c for c in found['county'].upper() if c.isalnum())]
         rate=(RATES_2026 if year == 2026 else RATES_2027)[county]

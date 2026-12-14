@@ -25,6 +25,16 @@ class TaxTests(unittest.TestCase):
             with self.assertRaises(sandbox_tax.TaxUnavailable): sandbox_tax.quote(FL,3299,795,reference_path='fixture',now=now)
         with patch('sandbox_tax.lookup_reference',return_value={'county':'BROWARD','county_id':'011','source':'fixture','dataset_sha256':'fixture','dataset_effective':'2027-01-01','dataset_authenticity':'fixture'}):
             with self.assertRaises(sandbox_tax.TaxUnavailable): sandbox_tax.quote(FL,3299,795,reference_path='fixture',now=now)
+    def test_reference_selection_follows_order_year(self):
+        from datetime import datetime
+        address={'line1':'1 Main','city':'Miami','state':'FL','postal_code':'33101'}
+        found={'county':'MIAMI-DADE','county_id':'086','source':'fixture','dataset_sha256':'fixture','dataset_effective':'2026-07-01','dataset_authenticity':'fixture'}
+        with patch('sandbox_tax.lookup_reference',return_value=found) as lookup:
+            sandbox_tax.quote(address,3299,795,reference_path='2027.sqlite3',reference_path_2026='2026.sqlite3',now=datetime(2026,12,13,tzinfo=ZoneInfo('America/New_York')))
+            self.assertEqual(lookup.call_args.args[0],'2026.sqlite3')
+            sandbox_tax.quote(address,3299,795,reference_path='2027.sqlite3',reference_path_2026='2026.sqlite3',now=datetime(2027,1,20,tzinfo=ZoneInfo('America/New_York')))
+            self.assertEqual(lookup.call_args.args[0],'2027.sqlite3')
+
     def test_out_of_state_is_explicit_sandbox_assumption(self):
         result=sandbox_tax.quote({**FL,'state':'GA'},7798,0)
         self.assertEqual(result['tax_cents'],0)
