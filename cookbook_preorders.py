@@ -78,7 +78,7 @@ def paypal_body(order):
         quantity=order[sku]
         if quantity:
             items.append({'name': title, 'sku': sku, 'quantity': str(quantity), 'category': 'PHYSICAL_GOODS', 'image_url': cover_url,
-                          'unit_amount': {'currency_code':'USD','value':money(store.PRICES[sku])}})
+                          'unit_amount': {'currency_code':'USD','value':money(order[sku + '_unit_cents'])}})
     return {
         'intent': 'CAPTURE',
         'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description':'Cookbook preorder; ships ' + order['shipping_window'], 'items':items,
@@ -155,7 +155,7 @@ def preorder():
         except (psycopg.Error, RuntimeError):
             current_app.logger.exception('Cookbook preorder inventory unavailable')
             return render_template('cookbook_preorder_unavailable.html'),503
-        return render_template('cookbook_preorder.html', available=available, cfg=cfg, csrf=csrf_token())
+        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.PRICES, money=money, csrf=csrf_token())
     csrf_check()
     if session.get('cookbook_order_id'):
         existing=owned_order(cfg)

@@ -47,13 +47,23 @@ def client(database, monkeypatch):
 
 
 def test_pricing_and_shipping_rules():
-    assert store.totals(1,1,'US',795,2495) == (7400,795,8195)
-    assert store.totals(0,2,'US',795,2495) == (8400,0,8400)
-    assert store.totals(0,2,'CA',795,2495,500) == (8400,2995,11395)
-    assert store.totals(1,1,'US',795,None,None) == (7400,795,8195)
+    assert store.totals(1,1,'US',795,2495) == (7798,0,7798)
+    assert store.totals(0,2,'US',795,2495) == (8998,0,8998)
+    assert store.totals(0,2,'CA',795,2495,500) == (8998,2995,11993)
+    assert store.totals(1,1,'US',795,None,None) == (7798,0,7798)
     for items in [(0,0,'US'),(-1,0,'US'),(True,0,'US'),(1,0,'GB')]:
         with pytest.raises(ValueError):
             store.totals(*items,795,2495)
+
+
+def test_reservation_preserves_unit_prices_when_catalog_changes(database, client, monkeypatch):
+    order = store.create_reservation(database, 1, 1, 'US', 795, None, 'January 19–31, 2027')
+    monkeypatch.setitem(store.PRICES, 'paperback', 9999)
+    with site.app.test_request_context():
+        body = checkout.paypal_body(order)
+    items = body['purchase_units'][0]['items']
+    assert [item['unit_amount']['value'] for item in items] == ['32.99', '44.99']
+    assert body['purchase_units'][0]['amount']['value'] == '77.98'
 
 
 def test_us_only_checkout_rejects_canadian_address(client, database, monkeypatch):
@@ -98,7 +108,7 @@ def test_confirmed_capture_is_idempotent_and_shipping_reduces_on_hand(client,dat
         order=store.orders(database)[0]
         return {'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':str(order['id']),
           'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}},
-          'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'81.95'}}]}}]}
+          'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'77.98'}}]}}]}
     monkeypatch.setattr(checkout,'paypal',fake_paypal)
     response=client.get('/books/diabetic-diets-2027/preorder/')
     assert response.status_code==200 and b'SANDBOX TEST' in response.data
@@ -111,7 +121,7 @@ def test_confirmed_capture_is_idempotent_and_shipping_reduces_on_hand(client,dat
     response=client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
     assert response.status_code==302
     order=store.orders(database)[0]
-    assert order['status']=='paid' and order['total_cents']==8195 and order['buyer']['address']['postal_code']=='33032'
+    assert order['status']=='paid' and order['total_cents']==7798 and order['buyer']['address']['postal_code']=='33032'
     assert client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code==302
     assert sum(1 for method,path in calls if path.endswith('/capture'))==1
     with pytest.raises(store.InventoryError):
@@ -179,7 +189,7 @@ def test_changed_address_after_review_never_captures(client, database, monkeypat
         if method == 'GET':
             order = store.orders(database)[0]
             return {'id': 'ORDERADDR', 'status': 'APPROVED', 'purchase_units': [{
-                'custom_id': str(order['id']), 'amount': {'currency_code': 'USD', 'value': '39.95'},
+                'custom_id': str(order['id']), 'amount': {'currency_code': 'USD', 'value': '40.94'},
                 'shipping': {'name': {'full_name': 'Test Buyer'}, 'address': {
                     'address_line_1': state['street'], 'admin_area_2': 'Miami',
                     'admin_area_1': 'FL', 'postal_code': '33032', 'country_code': 'US'}}}]}
@@ -240,7 +250,7 @@ def test_webhook_requires_provider_verification_and_reconciles_once(database,cli
             return {'verification_status':'SUCCESS' if state['verified'] else 'FAILURE'}
         return {'id':'ORDER6','status':'COMPLETED','purchase_units':[{'custom_id':str(order['id']),
           'shipping':{'name':{'full_name':'Test Buyer'},'address':{'country_code':'US','address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33032'}},
-          'payments':{'captures':[{'id':'CAP6','status':'COMPLETED','amount':{'currency_code':'USD','value':'39.95'}}]}}]}
+          'payments':{'captures':[{'id':'CAP6','status':'COMPLETED','amount':{'currency_code':'USD','value':'40.94'}}]}}]}
     monkeypatch.setattr(checkout,'paypal',fake)
     event={'event_type':'PAYMENT.CAPTURE.COMPLETED','resource':{'id':'CAP6','supplementary_data':{'related_ids':{'order_id':'ORDER6'}}}}
     assert client.post('/paypal/cookbooks/webhook/',json=event).status_code==400

@@ -11,7 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 SKUS = ('paperback', 'hardcover')
-PRICES = {'paperback': 3200, 'hardcover': 4200}
+PRICES = {'paperback': 3299, 'hardcover': 4499}
 ACTIVE_STATUSES = ('reserved', 'checkout_ready', 'payment_uncertain', 'paid', 'shipped')
 
 SCHEMA = '''
@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS cookbook_preorders (
   status TEXT NOT NULL CHECK (status IN ('reserved','checkout_ready','payment_uncertain','paid','shipped','cancelled')),
   paperback INTEGER NOT NULL CHECK (paperback >= 0),
   hardcover INTEGER NOT NULL CHECK (hardcover >= 0),
+  paperback_unit_cents INTEGER NOT NULL,
+  hardcover_unit_cents INTEGER NOT NULL,
   subtotal_cents INTEGER NOT NULL,
   shipping_cents INTEGER NOT NULL,
   total_cents INTEGER NOT NULL,
@@ -42,6 +44,10 @@ CREATE TABLE IF NOT EXISTS cookbook_preorders (
   CHECK (paperback + hardcover > 0)
 );
 ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS approved_shipping JSONB;
+-- Earlier sandbox orders used these unit prices. Preserve those snapshots
+-- when upgrading rather than rewriting existing orders with current prices.
+ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS paperback_unit_cents INTEGER NOT NULL DEFAULT 3200;
+ALTER TABLE cookbook_preorders ADD COLUMN IF NOT EXISTS hardcover_unit_cents INTEGER NOT NULL DEFAULT 4200;
 CREATE INDEX IF NOT EXISTS cookbook_preorders_status_idx ON cookbook_preorders(status);
 '''
 
@@ -92,9 +98,9 @@ def create_reservation(url, paperback, hardcover, country, us_shipping, ca_shipp
             for sku, quantity in [('paperback',paperback),('hardcover',hardcover)]:
                 if quantity > limits[sku] - used[sku]:
                     raise InventoryError(f'Not enough {sku} preorder spots remain.')
-            cur.execute('''INSERT INTO cookbook_preorders(id,status,paperback,hardcover,subtotal_cents,shipping_cents,total_cents,country,shipping_window)
-                           VALUES (%s,'reserved',%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-                        (order_id,paperback,hardcover,subtotal,shipping,total,country,shipping_window.strip()))
+            cur.execute('''INSERT INTO cookbook_preorders(id,status,paperback,hardcover,paperback_unit_cents,hardcover_unit_cents,subtotal_cents,shipping_cents,total_cents,country,shipping_window)
+                           VALUES (%s,'reserved',%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+                        (order_id,paperback,hardcover,PRICES['paperback'],PRICES['hardcover'],subtotal,shipping,total,country,shipping_window.strip()))
             return cur.fetchone()
 
 

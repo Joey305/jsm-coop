@@ -4,7 +4,7 @@ if (preorderForm) {
   const update = () => {
     const paper = Math.max(0, Number.parseInt(preorderForm.elements.paperback.value, 10) || 0);
     const hard = Math.max(0, Number.parseInt(preorderForm.elements.hardcover.value, 10) || 0);
-    const subtotal = paper * 3200 + hard * 4200;
+    const subtotal = paper * Number(preorderForm.dataset.paperbackPrice) + hard * Number(preorderForm.dataset.hardcoverPrice);
     const us = preorderForm.elements.country.value === 'US';
     const shipping = us ? (subtotal >= 7500 ? 0 : Number(preorderForm.dataset.usShipping)) : Number(preorderForm.dataset.caShipping) + Math.max(0, paper + hard - 1) * Number(preorderForm.dataset.caAdditional);
     preorderForm.querySelector('[data-subtotal]').textContent = money(subtotal);

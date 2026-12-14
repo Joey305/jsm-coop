@@ -8,7 +8,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-PRICES = {'paperback': 3200, 'hardcover': 4200}
+PRICES = {'paperback': 3299, 'hardcover': 4499}
 ACTIVE = ('reserved', 'checkout_ready', 'payment_uncertain', 'paid', 'shipped')
 
 
