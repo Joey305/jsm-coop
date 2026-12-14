@@ -250,11 +250,43 @@ def finish_refund(path, order_id, refund_id):
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            changed = db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=? AND status='in_progress'", (refund_id, str(order_id))).rowcount
-            if changed != 1: raise ValueError('Refund is not in progress')
+            changed = db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=? AND status IN ('in_progress','uncertain')", (refund_id, str(order_id))).rowcount
+            if changed != 1:
+                prior = db.execute("SELECT provider_refund_id FROM refunds WHERE order_id=? AND status='completed'", (str(order_id),)).fetchone()
+                if not prior or prior['provider_refund_id'] != refund_id: raise ValueError('Refund is not in progress')
             db.execute("UPDATE orders SET status='refunded' WHERE id=? AND status='paid'", (str(order_id),))
             db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'refund_confirmation',?)",(str(order_id),datetime.now(timezone.utc).isoformat()))
             db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def record_verified_full_refund(path, capture_id, refund_id, amount_cents):
+    """Record a verified full provider refund without restocking inventory."""
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute("SELECT o.id,o.status,o.total_cents FROM orders o JOIN payments p ON p.order_id=o.id WHERE p.capture_id=?", (capture_id,)).fetchone()
+            if not row:
+                db.commit()
+                return False
+            if row['status'] not in ('paid', 'refunded') or row['total_cents'] != amount_cents:
+                raise ValueError('Refund requires manual reconciliation')
+            existing = db.execute('SELECT * FROM refunds WHERE order_id=?', (row['id'],)).fetchone()
+            if existing and existing['status'] == 'completed':
+                if existing['provider_refund_id'] != refund_id: raise ValueError('Conflicting refund')
+                db.commit()
+                return True
+            if existing and (existing['status'] not in ('in_progress', 'uncertain') or existing['amount_cents'] != amount_cents):
+                raise ValueError('Refund requires manual reconciliation')
+            if existing:
+                db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=?", (refund_id,row['id']))
+            else:
+                db.execute("INSERT INTO refunds(order_id,status,amount_cents,provider_refund_id,created_at) VALUES (?,'completed',?,?,?)", (row['id'],amount_cents,refund_id,datetime.now(timezone.utc).isoformat()))
+            db.execute("UPDATE orders SET status='refunded' WHERE id=? AND status='paid'", (row['id'],))
+            db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'refund_confirmation',?)", (row['id'],datetime.now(timezone.utc).isoformat()))
+            db.commit()
+            return True
         except BaseException:
             db.rollback(); raise
 

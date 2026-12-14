@@ -4,7 +4,14 @@ import unittest
 from unittest.mock import patch
 from werkzeug.test import Client
 from werkzeug.wrappers import Response
+from app import app
+_original_wsgi = app.wsgi_app
+_original_cookie_name = app.config['SESSION_COOKIE_NAME']
+_original_cookie_path = app.config['SESSION_COOKIE_PATH']
 from deploy.randy_commerce.wsgi import restricted
+app.wsgi_app = _original_wsgi
+app.config['SESSION_COOKIE_NAME'] = _original_cookie_name
+app.config['SESSION_COOKIE_PATH'] = _original_cookie_path
 
 
 class SandboxAccessTests(unittest.TestCase):

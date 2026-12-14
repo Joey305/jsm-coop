@@ -90,6 +90,27 @@ class CheckoutTests(unittest.TestCase):
         with self.assertRaises(ValueError): store.deliver_notification(self.path,notification_id,lambda **message:sent.append(message))
         self.assertEqual(len(sent),1)
 
+    def test_verified_full_refund_webhook_is_idempotent_and_partial_is_blocked(self):
+        csrf = self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token': csrf})
+        order = store.orders(self.path)[0]
+        event = {'event_type': 'PAYMENT.CAPTURE.REFUNDED', 'resource': {
+            'id': 'REF123', 'status': 'COMPLETED',
+            'amount': {'currency_code': 'USD', 'value': checkout.money(order['total_cents'])},
+            'links': [{'rel': 'up', 'href': 'https://api-m.sandbox.paypal.com/v2/payments/captures/CAP123'}]}}
+        with patch.object(checkout, 'paypal', return_value={'verification_status': 'FAILURE'}):
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 400)
+        with patch.object(checkout, 'paypal', return_value={'verification_status': 'SUCCESS'}):
+            event['resource']['amount']['value'] = '1.00'
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 503)
+            self.assertEqual(store.get_order(self.path, order['id'])['status'], 'paid')
+            event['resource']['amount']['value'] = checkout.money(order['total_cents'])
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 204)
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 204)
+            self.assertEqual(store.get_order(self.path, order['id'])['status'], 'refunded')
+            store.finish_refund(self.path, order['id'], 'REF123')
+            self.assertEqual(store.inventory(self.path)['hardcover']['remaining'], 24)
+
     def test_admin_refund_is_durable_and_does_not_restock(self):
         import sqlite3
         csrf=self.begin()

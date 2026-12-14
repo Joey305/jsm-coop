@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import re
 import secrets
 from urllib.parse import urlparse
 
@@ -412,6 +413,25 @@ def webhook():
         return '',503
     if result.get('verification_status')!='SUCCESS':
         return '',400
+    if event.get('event_type') == 'PAYMENT.CAPTURE.REFUNDED':
+        resource = event.get('resource') or {}
+        amount = resource.get('amount') or {}
+        refund_id = resource.get('id', '')
+        links = [link.get('href', '') for link in resource.get('links', []) if link.get('rel') == 'up']
+        if (resource.get('status') != 'COMPLETED' or not re.fullmatch(r'[A-Za-z0-9]{1,100}', refund_id)
+                or amount.get('currency_code') != 'USD' or not re.fullmatch(r'\d{1,8}\.\d{2}', amount.get('value', '')) or len(links) != 1):
+            return '', 503
+        parsed = urlparse(links[0])
+        match = re.fullmatch(r'/v2/payments/captures/([A-Za-z0-9]{1,100})', parsed.path)
+        if parsed.scheme != 'https' or parsed.hostname not in ('api-m.sandbox.paypal.com', 'api.sandbox.paypal.com') or not match:
+            return '', 503
+        dollars, cents = amount['value'].split('.')
+        try:
+            store.record_verified_full_refund(cfg['database'], match.group(1), refund_id, int(dollars)*100+int(cents))
+        except (ValueError, sqlite3.Error):
+            current_app.logger.warning('Sandbox refund needs manual reconciliation')
+            return '', 503
+        return '', 204
     if event.get('event_type') != 'PAYMENT.CAPTURE.COMPLETED':
         return '',204
     resource=event.get('resource') or {}
