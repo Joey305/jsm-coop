@@ -117,7 +117,8 @@ class DashboardV3Tests(unittest.TestCase):
         self.addCleanup(setattr, app, "fetch_google_ads_report", original_ads)
         self.addCleanup(setattr, app, "fetch_search_console_report", original_search)
 
-        dashboard = app.build_admin_dashboard(app.app.config, {"range": "30d"})
+        with app.app.test_request_context("/admin"):
+            dashboard = app.build_admin_dashboard(app.app.config, {"range": "30d"})
 
         self.assertEqual(dashboard["google_ads_report"]["topline"]["clicks"], 4)
         self.assertIn("Cached report", dashboard["google_ads_report"]["cache_note"])

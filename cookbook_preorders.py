@@ -10,6 +10,7 @@ import requests
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
 
 import preorder_store as store
+import sandbox_tax
 
 bp = Blueprint('cookbook_preorders', __name__)
 API = 'https://api-m.sandbox.paypal.com'
@@ -52,7 +53,7 @@ def csrf_check():
 
 
 def money(cents):
-    return f'{cents // 100}.{cents % 100:02d}'
+    return '—' if cents is None else f'{cents // 100}.{cents % 100:02d}'
 
 
 def token(cfg):
@@ -71,6 +72,8 @@ def paypal(cfg, method, path, *, body=None, request_id=None):
 
 
 def paypal_body(order):
+    if order.get('tax_cents') is None or order.get('total_cents') is None or not order.get('tax_quote'):
+        raise ValueError('A locked tax quote is required')
     items=[]
     cover_url = current_app.config['SITE_DOMAIN'].rstrip('/') + url_for('static', filename='images/cookbooks/diabetic-diets-cover.jpg')
     for sku, title in [('paperback','Diabetic Diets 2027 Paperback'),('hardcover','Diabetic Diets 2027 Hardcover')]:
@@ -83,7 +86,8 @@ def paypal_body(order):
         'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description':'Cookbook preorder; ships ' + order['shipping_window'], 'items':items,
             'amount': {'currency_code':'USD','value':money(order['total_cents']), 'breakdown': {
                 'item_total':{'currency_code':'USD','value':money(order['subtotal_cents'])},
-                'shipping':{'currency_code':'USD','value':money(order['shipping_cents'])}}}}],
+                'shipping':{'currency_code':'USD','value':money(order['shipping_cents'])},
+                'tax_total':{'currency_code':'USD','value':money(order['tax_cents'])}}}}],
         'payment_source': {'paypal': {'experience_context': {
             'user_action':'CONTINUE', 'shipping_preference':'GET_FROM_FILE',
             'return_url':current_app.config['SITE_DOMAIN'].rstrip('/') + url_for('cookbook_preorders.approved'),
@@ -108,6 +112,15 @@ def owned_order(cfg):
     if not row:
         abort(404)
     return row
+
+
+def current_tax_quote(order):
+    quote = order.get('tax_quote') or {}
+    if order.get('address', {}).get('state', '').strip().upper() == 'FL':
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        return quote.get('version') == str(datetime.now(ZoneInfo('America/New_York')).year)
+    return bool(quote)
 
 
 def approved_shipping(payload, order):
@@ -161,6 +174,8 @@ def preorder():
         if existing['status'] == 'pending' and existing['paypal_order_id']:
             flash('Please cancel your earlier checkout before starting a new one.','info')
             return redirect(url_for('cookbook_preorders.cancelled'))
+        if existing['status'] == 'pending' and not existing['paypal_order_id'] and existing['tax_quote']:
+            return redirect(url_for('cookbook_preorders.quote_review'))
         if existing['status'] in ('pending','capture_in_progress','payment_uncertain'):
             return render_template('cookbook_preorder_review.html',order=existing),409
     try:
@@ -178,6 +193,29 @@ def preorder():
         current_app.logger.exception('Could not reserve cookbook preorder')
         return render_template('cookbook_preorder_unavailable.html'),503
     try:
+        quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'])
+        store.save_tax_quote(cfg['database'], order['id'], quote)
+    except (sandbox_tax.TaxUnavailable, ValueError, sqlite3.Error):
+        store.cancel_unissued(cfg['database'],order['id'])
+        flash('We could not calculate a reliable sandbox tax quote for this address.', 'error')
+        return redirect(url_for('cookbook_preorders.preorder'))
+    session['cookbook_order_id'] = order['id']
+    return redirect(url_for('cookbook_preorders.quote_review'), 303)
+
+
+@bp.route('/books/diabetic-diets-2027/preorder/quote/', methods=['GET','POST'])
+def quote_review():
+    cfg=settings()
+    if not ready(cfg): abort(503)
+    order=owned_order(cfg)
+    if order['status'] != 'pending' or order['total_cents'] is None or not current_tax_quote(order):
+        return render_template('cookbook_preorder_review.html',order=order),409
+    if order['paypal_order_id']:
+        return redirect(url_for('cookbook_preorders.cancelled'))
+    if request.method == 'GET':
+        return render_template('cookbook_preorder_quote.html',order=order,money=money,csrf=csrf_token())
+    csrf_check()
+    try:
         result=paypal(cfg,'POST','/v2/checkout/orders',body=paypal_body(order),request_id=order['id'].replace('-', '')+'-c')
         target=approval_link(result)
         paypal_id=result.get('id','')
@@ -186,13 +224,9 @@ def preorder():
         store.set_checkout(cfg['database'],order['id'],paypal_id)
     except (requests.RequestException, KeyError, ValueError, RuntimeError, sqlite3.Error):
         current_app.logger.exception('Could not create sandbox PayPal order')
-        try:
-            store.cancel_unissued(cfg['database'],order['id'])
-        except sqlite3.Error:
-            current_app.logger.exception('Could not release unissued preorder reservation')
+        store.cancel_unissued(cfg['database'],order['id'])
         flash('PayPal checkout could not be started. Please try again.','error')
         return redirect(url_for('cookbook_preorders.preorder'))
-    session['cookbook_order_id']=str(order['id'])
     return redirect(target,303)
 
 
@@ -205,7 +239,7 @@ def approved():
         abort(400)
     if order['status'] in ('paid','shipped'):
         return redirect(url_for('cookbook_preorders.complete'))
-    if order['status'] != 'pending':
+    if order['status'] != 'pending' or not current_tax_quote(order) or order['total_cents'] is None:
         return render_template('cookbook_preorder_review.html',order=order),409
     try:
         remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
@@ -254,6 +288,8 @@ def capture():
     owned=owned_order(cfg)
     if owned['status'] in ('paid','shipped'):
         return redirect(url_for('cookbook_preorders.complete'))
+    if not current_tax_quote(owned) or owned['total_cents'] is None or not owned['paypal_order_id']:
+        return render_template('cookbook_preorder_review.html', order=owned), 409
     try:
         remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + owned['paypal_order_id'])
         shipping = approved_shipping(remote, owned)

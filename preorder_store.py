@@ -15,9 +15,15 @@ def initialize(path):
     commerce.initialize(path)
     with closing(connect(path)) as db:
         db.executescript('''
+        CREATE TABLE IF NOT EXISTS tax_quotes (
+          order_id TEXT PRIMARY KEY REFERENCES orders(id), quote_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS payments (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), paypal_order_id TEXT UNIQUE,
           capture_id TEXT UNIQUE, approved_shipping TEXT, buyer TEXT, paid_at TEXT);
+        CREATE TABLE IF NOT EXISTS notifications (
+          id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL, UNIQUE(order_id,kind));
         CREATE TABLE IF NOT EXISTS refunds (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), status TEXT NOT NULL,
           amount_cents INTEGER NOT NULL, provider_refund_id TEXT UNIQUE, created_at TEXT NOT NULL);
@@ -78,8 +84,8 @@ def get_order(path, order_id):
                 result[item['sku']] = item['quantity']
                 result[item['sku'] + '_unit_cents'] = item['unit_cents']
                 result['shipping_window'] = item['fulfillment_commitment']
-        # Sandbox totals are explicitly pre-tax; production mode is disabled.
-        result['total_cents'] = result['subtotal_cents'] + result['shipping_cents']
+        quote = db.execute('SELECT quote_json FROM tax_quotes WHERE order_id=?', (str(order_id),)).fetchone()
+        result['tax_quote'] = json.loads(quote['quote_json']) if quote else None
         return result
 
 
@@ -87,9 +93,9 @@ def set_checkout(path, order_id, paypal_id):
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            row = db.execute("SELECT status,expires_at FROM orders WHERE id=?", (str(order_id),)).fetchone()
-            if not row or row['status'] != 'pending' or row['expires_at'] <= datetime.now(timezone.utc).isoformat():
-                raise ValueError('Reservation no longer available')
+            row = db.execute("SELECT status,expires_at,total_cents,tax_cents FROM orders WHERE id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'pending' or row['tax_cents'] is None or row['total_cents'] is None or row['expires_at'] <= datetime.now(timezone.utc).isoformat():
+                raise ValueError('Reservation or tax quote no longer available')
             db.execute('INSERT INTO payments(order_id,paypal_order_id) VALUES (?,?)', (str(order_id),paypal_id))
             db.commit()
         except BaseException:
@@ -154,6 +160,7 @@ def mark_shipped(path, order_id, tracking):
                 result = db.execute('UPDATE physical_stock SET on_hand=on_hand-? WHERE sku=? AND on_hand>=?', (item['quantity'],item['sku'],item['quantity']))
                 if result.rowcount != 1: raise InventoryError('Insufficient physical stock')
             db.execute('INSERT INTO fulfillment VALUES (?,?,?)',(str(order_id),datetime.now(timezone.utc).isoformat(),tracking))
+            db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'shipment_confirmation',?)",(str(order_id),datetime.now(timezone.utc).isoformat()))
             db.commit()
         except BaseException:
             db.rollback(); raise
@@ -176,7 +183,7 @@ def begin_capture(path, order_id, shipping):
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            row=db.execute('''SELECT o.status,o.expires_at,p.approved_shipping FROM orders o JOIN payments p ON p.order_id=o.id WHERE o.id=?''',(str(order_id),)).fetchone()
+            row=db.execute('''SELECT o.status,o.expires_at,p.approved_shipping FROM orders o JOIN payments p ON p.order_id=o.id JOIN tax_quotes q ON q.order_id=o.id WHERE o.id=?''',(str(order_id),)).fetchone()
             if not row or row['status'] != 'pending' or row['expires_at'] <= datetime.now(timezone.utc).isoformat() or not row['approved_shipping'] or json.loads(row['approved_shipping']) != shipping:
                 raise ValueError('Order not available for capture')
             db.execute("UPDATE orders SET status='capture_in_progress' WHERE id=?",(str(order_id),))
@@ -198,7 +205,8 @@ def mark_paid(path, order_id, capture_id, buyer):
             if not row or row['status'] not in ('capture_in_progress','payment_uncertain'):
                 raise ValueError('Order cannot be marked paid')
             db.execute('UPDATE payments SET capture_id=?,buyer=?,paid_at=? WHERE order_id=?',(capture_id,json.dumps(buyer),datetime.now(timezone.utc).isoformat(),str(order_id)))
-            db.execute("UPDATE orders SET status='paid', total_cents=subtotal_cents+shipping_cents WHERE id=?",(str(order_id),))
+            db.execute("UPDATE orders SET status='paid' WHERE id=?",(str(order_id),))
+            db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'order_confirmation',?)",(str(order_id),datetime.now(timezone.utc).isoformat()))
             db.commit()
         except BaseException:
             db.rollback(); raise
@@ -237,6 +245,7 @@ def finish_refund(path, order_id, refund_id):
             changed = db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=? AND status='in_progress'", (refund_id, str(order_id))).rowcount
             if changed != 1: raise ValueError('Refund is not in progress')
             db.execute("UPDATE orders SET status='refunded' WHERE id=? AND status='paid'", (str(order_id),))
+            db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'refund_confirmation',?)",(str(order_id),datetime.now(timezone.utc).isoformat()))
             db.commit()
         except BaseException:
             db.rollback(); raise
@@ -245,3 +254,46 @@ def finish_refund(path, order_id, refund_id):
 def uncertain_refund(path, order_id):
     with closing(connect(path)) as db:
         db.execute("UPDATE refunds SET status='uncertain' WHERE order_id=? AND status='in_progress'", (str(order_id),))
+
+
+def save_tax_quote(path, order_id, quote):
+    tax=quote.get('tax_cents')
+    if type(tax) is not int or tax < 0 or not all(quote.get(key) for key in ('jurisdiction','source','version')):
+        raise ValueError('Invalid tax quote')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row=db.execute("SELECT status,expires_at,subtotal_cents,shipping_cents FROM orders WHERE id=?",(str(order_id),)).fetchone()
+            if not row or row['status'] != 'pending' or row['expires_at'] <= datetime.now(timezone.utc).isoformat():
+                raise ValueError('Order no longer available')
+            db.execute('INSERT INTO tax_quotes VALUES (?,?)',(str(order_id),json.dumps(quote)))
+            db.execute('UPDATE orders SET tax_cents=?,total_cents=? WHERE id=?',(tax,row['subtotal_cents']+row['shipping_cents']+tax,str(order_id)))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def deliver_notification(path, notification_id, transport):
+    """Claim a notification and pass a stable idempotency key to a transport.
+
+    Interrupted sends stay in 'sending' for operator review: automatic retry
+    cannot guarantee exactly-once delivery without a provider idempotency API.
+    """
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row=db.execute("SELECT * FROM notifications WHERE id=? AND status='pending'",(notification_id,)).fetchone()
+            if not row: raise ValueError('Notification is not pending')
+            db.execute("UPDATE notifications SET status='sending',attempts=attempts+1 WHERE id=?",(notification_id,))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+    order=get_order(path,row['order_id'])
+    try:
+        transport(kind=row['kind'],order=order,idempotency_key='commerce-notification-'+str(notification_id))
+    except Exception:
+        with closing(connect(path)) as db:
+            db.execute("UPDATE notifications SET status='uncertain' WHERE id=? AND status='sending'",(notification_id,))
+        raise
+    with closing(connect(path)) as db:
+        db.execute("UPDATE notifications SET status='sent' WHERE id=? AND status='sending'",(notification_id,))

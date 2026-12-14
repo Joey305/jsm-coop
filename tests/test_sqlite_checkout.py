@@ -27,21 +27,23 @@ class CheckoutTests(unittest.TestCase):
         self.fail=False
         self.patcher=patch.object(checkout,'paypal',side_effect=self.paypal)
         self.patcher.start()
+        self.geocoder=patch('sandbox_tax.find_county', return_value={'county':'Miami-Dade','county_fips':'086'})
+        self.geocoder.start()
     def tearDown(self):
-        self.patcher.stop(); self.config.stop(); self.temp.cleanup()
+        self.geocoder.stop(); self.patcher.stop(); self.config.stop(); self.temp.cleanup()
     def paypal(self,cfg,method,path,**kwargs):
         self.calls.append((method,path))
         if path=='/v2/checkout/orders':
             return {'id':'ORDER123','links':[{'rel':'approve','href':'https://www.sandbox.paypal.com/checkoutnow?token=ORDER123'}]}
         if path.endswith('/refund'):
-            return {'id':'REF123','status':'COMPLETED','amount':{'currency_code':'USD','value':'77.98'}}
+            return {'id':'REF123','status':'COMPLETED','amount':{'currency_code':'USD','value':checkout.money(store.orders(self.path)[0]['total_cents'])}}
         order=store.orders(self.path)[0]
         unit={'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':ADDRESS}}
         if method=='GET':
-            unit['amount']={'currency_code':'USD','value':'77.98'}
+            unit['amount']={'currency_code':'USD','value':checkout.money(order['total_cents'])}
             return {'id':'ORDER123','status':'APPROVED','purchase_units':[unit]}
         if self.fail: raise requests.Timeout()
-        unit['payments']={'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'77.98'}}]}
+        unit['payments']={'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])}}]}
         return {'id':'ORDER123','status':'COMPLETED','purchase_units':[unit]}
     def begin(self):
         response=self.client.get('/books/diabetic-diets-2027/preorder/')
@@ -50,6 +52,11 @@ class CheckoutTests(unittest.TestCase):
         response=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'csrf_token':csrf})
         self.assertEqual(response.status_code,303)
         self.assertEqual(store.orders(self.path)[0]['status'],'pending')
+        quote=self.client.get(response.location)
+        self.assertEqual(quote.status_code,200)
+        self.assertIn(b'83.44', quote.data)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.client.post(response.location,data={'csrf_token':csrf}).status_code,303)
         self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
         return csrf
     def test_checkout_capture_and_restart(self):
@@ -59,7 +66,7 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(sum(path.endswith('/capture') for _,path in self.calls),1)
         store.initialize(self.path)
         order=store.orders(self.path)[0]
-        self.assertEqual((order['status'],order['total_cents'],order['buyer']['address']['postal_code']),('paid',7798,'33032'))
+        self.assertEqual((order['status'],order['total_cents'],order['buyer']['address']['postal_code']),('paid',8344,'33032'))
         self.assertEqual(store.inventory(self.path)['hardcover']['remaining'],24)
         result=subprocess.run([sys.executable, '-c', 'import preorder_store,sys; print(preorder_store.get_order(sys.argv[1],sys.argv[2])["status"])', self.path, order['id']], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), 'paid')
@@ -69,6 +76,20 @@ class CheckoutTests(unittest.TestCase):
             admin=self.client.get('/admin/cookbook-preorders/')
             self.assertEqual(admin.status_code,200)
             self.assertIn(order['id'].encode(),admin.data)
+    def test_confirmation_outbox_survives_restart_and_simulated_delivery(self):
+        import sqlite3
+        csrf=self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
+        store.initialize(self.path)
+        with sqlite3.connect(self.path) as db:
+            notification_id,kind,status=db.execute('SELECT id,kind,status FROM notifications').fetchone()
+        self.assertEqual((kind,status),('order_confirmation','pending'))
+        sent=[]
+        store.deliver_notification(self.path,notification_id,lambda **message:sent.append(message))
+        self.assertEqual(sent[0]['order']['status'],'paid')
+        with self.assertRaises(ValueError): store.deliver_notification(self.path,notification_id,lambda **message:sent.append(message))
+        self.assertEqual(len(sent),1)
+
     def test_admin_refund_is_durable_and_does_not_restock(self):
         import sqlite3
         csrf=self.begin()
@@ -87,12 +108,68 @@ class CheckoutTests(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             self.assertEqual(db.execute('SELECT status,provider_refund_id FROM refunds').fetchone(),('completed','REF123'))
 
+    def test_unresolved_florida_never_creates_paypal_order(self):
+        from florida_geocoder import AddressLookupError
+        self.geocoder.stop()
+        with patch('sandbox_tax.find_county', side_effect=AddressLookupError()):
+            html=self.client.get('/books/diabetic-diets-2027/preorder/').data
+            csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
+            response=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'csrf_token':csrf})
+            self.assertEqual(response.status_code,302)
+            self.assertEqual(self.calls,[])
+            self.assertEqual(store.orders(self.path)[0]['status'],'cancelled')
+        self.geocoder.start()
+
+    def test_second_florida_county_purchase(self):
+        original=ADDRESS.copy()
+        ADDRESS.update({'admin_area_2':'Tampa','postal_code':'33602'})
+        try:
+            with patch('sandbox_tax.find_county',return_value={'county':'Hillsborough','county_fips':'057'}):
+                html=self.client.get('/books/diabetic-diets-2027/preorder/').data
+                csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
+                result=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'city':'Tampa','postal_code':'33602','csrf_token':csrf})
+                self.assertIn(b'83.83',self.client.get(result.location).data)
+                self.client.post(result.location,data={'csrf_token':csrf})
+                self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
+                self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
+                self.assertEqual(store.orders(self.path)[0]['tax_cents'],585)
+        finally:
+            ADDRESS.clear(); ADDRESS.update(original)
+
+    def test_out_of_state_sandbox_purchase(self):
+        original=ADDRESS.copy()
+        ADDRESS.update({'admin_area_1':'GA','admin_area_2':'Atlanta','postal_code':'30303'})
+        try:
+            html=self.client.get('/books/diabetic-diets-2027/preorder/').data
+            csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
+            form={**FORM,'state':'GA','city':'Atlanta','postal_code':'30303','csrf_token':csrf}
+            result=self.client.post('/books/diabetic-diets-2027/preorder/',data=form)
+            quote=self.client.get(result.location)
+            self.assertIn(b'77.98',quote.data)
+            self.client.post(result.location,data={'csrf_token':csrf})
+            self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
+            self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
+            self.assertEqual(store.orders(self.path)[0]['tax_cents'],0)
+        finally:
+            ADDRESS.clear(); ADDRESS.update(original)
+
     def test_timeout_retains_allocation(self):
         csrf=self.begin(); self.fail=True
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,409)
         self.assertEqual(store.orders(self.path)[0]['status'],'payment_uncertain')
         self.assertEqual(store.inventory(self.path)['hardcover']['remaining'],24)
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/cancelled/',data={'csrf_token':csrf}).status_code,409)
+    def test_lost_capture_is_reconciled_without_another_capture(self):
+        csrf=self.begin(); self.fail=True
+        self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,409)
+        order=store.orders(self.path)[0]
+        completed={'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'83.44'}}]}}]}
+        with site.app.app_context(), patch.object(checkout,'paypal',return_value=completed) as provider:
+            checkout.reconcile_paid_order(checkout.settings(),order['id'])
+        self.assertEqual(provider.call_args.args[1],'GET')
+        self.assertEqual(store.get_order(self.path,order['id'])['status'],'paid')
+        self.assertEqual(store.inventory(self.path)['hardcover']['remaining'],24)
+
     def test_concurrent_reservation(self):
         customer={'name':'Buyer','email':'x@example.test','address':{'line1':'1 Main','city':'Tampa','state':'FL','postal_code':'33602','country':'US'}}
         def buy(_):

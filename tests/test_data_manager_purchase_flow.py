@@ -154,7 +154,7 @@ class DataManagerPurchaseFlowTests(unittest.TestCase):
             payload_accepted=True,
         )
         client = app.app.test_client()
-        with patch.object(app, "verify_paypal_webhook_signature", return_value=(True, "SUCCESS")), patch.object(
+        with patch.object(app, "utc_now", return_value=datetime(2026, 8, 13, 10, 30, tzinfo=timezone.utc)), patch.object(app, "verify_paypal_webhook_signature", return_value=(True, "SUCCESS")), patch.object(
             app.data_manager, "ingest_purchase", return_value=result
         ) as ingest:
             response = client.post("/paypal/webhook", json=self.paypal_capture_payload())
