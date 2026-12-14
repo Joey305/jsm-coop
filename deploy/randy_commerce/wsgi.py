@@ -2,8 +2,12 @@
 import base64
 import hmac
 import os
+from werkzeug.middleware.proxy_fix import ProxyFix
 from app import app
 
+# Avoid sharing the receiver domain's other applications' session cookies.
+app.config['SESSION_COOKIE_NAME'] = 'jsm_commerce_sandbox'
+app.config['SESSION_COOKIE_PATH'] = '/jsm-commerce/'
 application = app.wsgi_app
 
 def restricted(environ, start_response):
@@ -27,4 +31,4 @@ def restricted(environ, start_response):
         return [b'Tester credentials required']
     return application(environ, start_response)
 
-app.wsgi_app = restricted
+app.wsgi_app = ProxyFix(restricted, x_for=0, x_proto=0, x_host=0, x_port=0, x_prefix=1)
