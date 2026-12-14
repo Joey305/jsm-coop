@@ -33,6 +33,16 @@ class ReferenceTests(unittest.TestCase):
             with self.assertRaises(AddressError): lookup(self.db,changed,date(2027,1,2))
         with self.assertRaises(AddressError): lookup(self.db,address,date(2026,12,13))
         with self.assertRaises(AddressError): lookup(self.db,address,date(2028,1,1))
+    def test_city_alias_requires_matching_street_and_unambiguous_county(self):
+        import sqlite3
+        address={'line1':'100 Main St','city':'Alternate','postal_code':'32000'}
+        with self.assertRaises(AddressError): lookup(self.db,address,date(2027,1,2))
+        with sqlite3.connect(self.db) as db:
+            db.execute("DELETE FROM addresses WHERE county != 'ALACHUA'")
+        self.assertEqual(lookup(self.db,address,date(2027,1,2))['county'],'ALACHUA')
+        with self.assertRaises(AddressError):
+            lookup(self.db,{**address,'line1':'101 Main St'},date(2027,1,2))
+
     def test_unit_specific_records_do_not_fall_back_to_other_units(self):
         import sqlite3
         with sqlite3.connect(self.db) as db:

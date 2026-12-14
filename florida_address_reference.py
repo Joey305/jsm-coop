@@ -129,6 +129,13 @@ def lookup(path, address, as_of):
             rows=db.execute('''SELECT DISTINCT county,county_id,unit_type,unit_num,zip4 FROM addresses
                 WHERE zip=? AND city=? AND number=? AND street=? AND row_effective<=?''',
                 (zipcode[:5],city,number,street,as_of.isoformat())).fetchall()
+            # Postal city aliases can differ from the reference file. Only fall
+            # back to the same house number, street and ZIP, and retain the
+            # jurisdiction and unit ambiguity checks below; never use ZIP alone.
+            if not rows:
+                rows=db.execute('''SELECT DISTINCT county,county_id,unit_type,unit_num,zip4 FROM addresses
+                    WHERE zip=? AND number=? AND street=? AND row_effective<=?''',
+                    (zipcode[:5],number,street,as_of.isoformat())).fetchall()
     except (sqlite3.Error,KeyError,ValueError) as exc:
         if isinstance(exc,AddressError): raise
         raise AddressError('Florida address reference unavailable') from exc

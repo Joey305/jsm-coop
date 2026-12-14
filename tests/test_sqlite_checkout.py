@@ -137,6 +137,8 @@ class CheckoutTests(unittest.TestCase):
             csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
             response=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'csrf_token':csrf})
             self.assertEqual(response.status_code,302)
+            self.assertTrue(response.location.endswith('/books/diabetic-diets-2027/preorder/'))
+            self.assertIn(b'could not calculate a reliable sandbox tax quote', self.client.get(response.location).data)
             self.assertEqual(self.calls,[])
             self.assertEqual(store.orders(self.path)[0]['status'],'cancelled')
         self.geocoder.start()
