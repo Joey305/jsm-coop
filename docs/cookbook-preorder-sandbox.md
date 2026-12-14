@@ -29,6 +29,8 @@ Production must not be enabled without a production-ready review and implementat
 
 `florida_tax.py` contains an isolated, unconnected tax arithmetic draft. It does not look up an address and is not used by checkout. Florida's address/jurisdiction dataset and effective county surtax rates must be loaded and verified before it can be used; access to the official download endpoint failed certificate verification during development. Before integration, collect the address before creating the PayPal order, store the quote and jurisdiction, pass tax in the order breakdown, lock the destination, and verify the exact approved amount and address before capture. Fail closed when the quote is unavailable or the address changes. Test Florida shipping taxability, address boundaries, refunds, and all applicable registered states against official rates. Never infer a zero rate from a lookup error.
 
+`florida_geocoder.py` is an experimental alternative using the free U.S. Census Geocoder. Its address-range coordinates are interpolated, not Florida DOR jurisdiction determinations; forwarded-export addresses and boundary cases require special handling. It is not wired to checkout. Enabling it would transmit the customer's street address to the Census Bureau. Independently verify its accuracy against DOR address data, specify privacy handling and a no-match workflow, install and maintain effective DOR rates, and confirm the applicable tax timing before integrating. ZIP codes alone can cross county lines and must not decide a rate.
+
 Run the inventory integration tests against a **disposable** PostgreSQL database:
 
 ```sh
