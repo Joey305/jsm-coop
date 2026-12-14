@@ -20,14 +20,14 @@ class CheckoutTests(unittest.TestCase):
         self.temp=tempfile.TemporaryDirectory()
         self.path=str(Path(self.temp.name)/'commerce.sqlite3')
         store.initialize(self.path)
-        self.config=patch.dict(site.app.config, {'TESTING':True,'SECRET_KEY':'test-secret','SITE_DOMAIN':'https://example.test','COOKBOOK_PREORDER_MODE':'sandbox','JSM_COMMERCE_DB_PATH':self.path,'COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID':'fake','COOKBOOK_SANDBOX_PAYPAL_SECRET':'fake','COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID':'fake','COOKBOOK_US_SHIPPING_CENTS':'795','COOKBOOK_SHIPPING_WINDOW':'January 19–31, 2027'})
+        self.config=patch.dict(site.app.config, {'TESTING':True,'SECRET_KEY':'test-secret','SITE_DOMAIN':'https://example.test','COOKBOOK_PREORDER_MODE':'sandbox','JSM_COMMERCE_DB_PATH':self.path,'FLORIDA_ADDRESS_REFERENCE_DB_PATH':'fixture','COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID':'fake','COOKBOOK_SANDBOX_PAYPAL_SECRET':'fake','COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID':'fake','COOKBOOK_US_SHIPPING_CENTS':'795','COOKBOOK_SHIPPING_WINDOW':'January 19–31, 2027'})
         self.config.start()
         self.client=site.app.test_client()
         self.calls=[]
         self.fail=False
         self.patcher=patch.object(checkout,'paypal',side_effect=self.paypal)
         self.patcher.start()
-        self.geocoder=patch('sandbox_tax.find_county', return_value={'county':'Miami-Dade','county_fips':'086'})
+        self.geocoder=patch('sandbox_tax.lookup_reference', return_value={'county':'MIAMI-DADE','county_id':'086','source':'fixture','dataset_sha256':'fixture','dataset_effective':'2026-01-01','dataset_authenticity':'fixture'})
         self.geocoder.start()
     def tearDown(self):
         self.geocoder.stop(); self.patcher.stop(); self.config.stop(); self.temp.cleanup()
@@ -109,9 +109,9 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT status,provider_refund_id FROM refunds').fetchone(),('completed','REF123'))
 
     def test_unresolved_florida_never_creates_paypal_order(self):
-        from florida_geocoder import AddressLookupError
+        from florida_address_reference import AddressError
         self.geocoder.stop()
-        with patch('sandbox_tax.find_county', side_effect=AddressLookupError()):
+        with patch('sandbox_tax.lookup_reference', side_effect=AddressError()):
             html=self.client.get('/books/diabetic-diets-2027/preorder/').data
             csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
             response=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'csrf_token':csrf})
@@ -124,7 +124,7 @@ class CheckoutTests(unittest.TestCase):
         original=ADDRESS.copy()
         ADDRESS.update({'admin_area_2':'Tampa','postal_code':'33602'})
         try:
-            with patch('sandbox_tax.find_county',return_value={'county':'Hillsborough','county_fips':'057'}):
+            with patch('sandbox_tax.lookup_reference',return_value={'county':'HILLSBOROUGH','county_id':'057','source':'fixture','dataset_sha256':'fixture','dataset_effective':'2026-01-01','dataset_authenticity':'fixture'}):
                 html=self.client.get('/books/diabetic-diets-2027/preorder/').data
                 csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
                 result=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'city':'Tampa','postal_code':'33602','csrf_token':csrf})

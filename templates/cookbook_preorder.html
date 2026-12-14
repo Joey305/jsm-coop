@@ -11,7 +11,7 @@
 <label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Hardcover</strong><small>${{ money(prices.hardcover) }} each · {{ available.hardcover.remaining }} preorder spots left</small></span></span><input type="number" name="hardcover" min="0" max="{{ [available.hardcover.remaining,100]|min }}" value="0" required></label></div>
 <label>Name <input name="name" required maxlength="200"></label>
 <label>Email <input name="email" type="email" required maxlength="200"></label>
-<p>For this sandbox test, Florida street addresses are sent to the U.S. Census Geocoder to estimate the county.</p>
+
 <label>Street address <input name="line1" required maxlength="200"></label>
 <label>Apartment or suite <input name="line2" maxlength="200"></label>
 <label>City <input name="city" required maxlength="200"></label>
