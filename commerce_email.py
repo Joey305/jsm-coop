@@ -43,9 +43,9 @@ def render(order, kind, cfg, notification_id):
     preorder = any(i['purchase_type'] == 'preorder' for i in order['items'])
     titles = {'order_confirmation': 'Preorder confirmed' if preorder else 'Order confirmed',
               'admin_order_confirmation': 'New paid order', 'shipment_confirmation': 'Your order has shipped',
-              'refund_confirmation': 'Your refund is confirmed', 'cancellation_confirmation': 'Your order is cancelled',
+              'refund_confirmation': 'Your refund is confirmed', 'partial_refund': 'Your refund is confirmed', 'cancellation_confirmation': 'Your order is cancelled',
               'shipping_delay': 'An update on your shipping window'}
-    template_kind = 'shipping_delay' if kind.startswith('shipping_delay:') else kind
+    template_kind = 'shipping_delay' if kind.startswith('shipping_delay:') else 'partial_refund' if kind.startswith('partial_refund:') else kind
     title = titles[template_kind]
     money = lambda n: '${:,.2f}'.format((n or 0) / 100)
     items = [f"{i['quantity']} × {i['product_name']} — {i['variant_name']} ({i['purchase_type']}) · {money(i['unit_cents'])} each · ships {i['fulfillment_commitment']}" for i in order['items']]
@@ -61,6 +61,9 @@ def render(order, kind, cfg, notification_id):
     if kind == 'shipment_confirmation':
         lines += ['Carrier: ' + (order.get('carrier') or 'Not provided'), 'Tracking: ' + (order.get('tracking_number') or 'Not provided')]
     if template_kind == 'shipping_delay': lines += [order['notification_message']]
+    if template_kind == 'partial_refund':
+        refund = order['refund_adjustment']
+        lines += [f"Refund amount: {money(refund['amount_cents'])}", f"Refund breakdown: merchandise {money(refund['merchandise_cents'])}; shipping {money(refund['shipping_cents'])}; tax {money(refund['tax_cents'])}."]
     lines += [f"Questions? Contact {cfg['COMMERCE_MAIL_REPLY_TO']}"]
     if sandbox: lines.append('SANDBOX TEST — no real payment or fulfillment.')
     msg = EmailMessage()
@@ -116,6 +119,10 @@ def process_one(cfg):
                 details = db.execute('SELECT message FROM notification_details WHERE order_id=? AND kind=?', (row['order_id'], row['kind'])).fetchone()
             if not details: raise ValueError('Shipping delay details are missing')
             order['notification_message'] = details['message']
+        if row['kind'].startswith('partial_refund:'):
+            refund = store.partial_refund(path, row['kind'].split(':', 1)[1])
+            if not refund or refund['status'] != 'completed': raise ValueError('Refund details are unavailable')
+            order['refund_adjustment'] = refund
         message = render(order, row['kind'], cfg, row['id'])
         with smtplib.SMTP(cfg['COMMERCE_SMTP_HOST'], cfg['COMMERCE_SMTP_PORT'], timeout=30) as smtp:
             smtp.ehlo(); smtp.starttls(); smtp.ehlo()

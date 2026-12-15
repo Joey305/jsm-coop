@@ -397,7 +397,7 @@ def approved():
     return render_template('cookbook_preorder_confirm.html',order=order,shipping=shipping,csrf=csrf_token(),money=money)
 
 
-def verified_capture(payload, order, cfg=None):
+def verified_capture(payload, order, cfg=None, *, allow_partial_refunded=False):
     if payload.get('id') != order['paypal_order_id'] or payload.get('status') != 'COMPLETED':
         raise ValueError('PayPal order is not complete')
     units=payload.get('purchase_units') or []
@@ -420,7 +420,8 @@ def verified_capture(payload, order, cfg=None):
     if len(captures)!=1:
         raise ValueError('Expected one capture')
     capture=captures[0]; amount=capture.get('amount') or {}
-    if capture.get('status') != 'COMPLETED' or amount.get('currency_code') != 'USD' or amount.get('value') != money(order['total_cents']) or not capture.get('id'):
+    allowed_statuses = ('COMPLETED','PARTIALLY_REFUNDED') if allow_partial_refunded else ('COMPLETED',)
+    if capture.get('status') not in allowed_statuses or amount.get('currency_code') != 'USD' or amount.get('value') != money(order['total_cents']) or not capture.get('id'):
         raise ValueError('PayPal capture does not match reservation')
     payer=payload.get('payer') or (payload.get('payment_source') or {}).get('paypal') or {}
     return capture['id'], {'name':(ship.get('name') or {}).get('full_name',''),
@@ -543,7 +544,9 @@ def webhook():
             return '', 503
         dollars, cents = amount['value'].split('.')
         try:
-            store.record_verified_full_refund(cfg['database'], match.group(1), refund_id, int(dollars)*100+int(cents))
+            refund_amount = int(dollars)*100+int(cents)
+            if not store.known_partial_refund(cfg['database'], match.group(1), refund_id, refund_amount):
+                store.record_verified_full_refund(cfg['database'], match.group(1), refund_id, refund_amount)
         except (ValueError, sqlite3.Error):
             current_app.logger.warning('Refund needs manual reconciliation')
             return '', 503
@@ -558,7 +561,7 @@ def webhook():
         row=store.by_paypal(cfg['database'],provider_id)
         if not row:
             return '',204
-        if row['status'] in ('paid','shipped'):
+        if row['status'] in ('paid','shipped','refunded'):
             if row['capture_id'] == resource.get('id'):
                 current_app.logger.warning('Verified duplicate capture webhook acknowledged')
                 return '',204
@@ -569,6 +572,54 @@ def webhook():
         current_app.logger.warning('Webhook reconciliation needs retry')
         return '',503
     return '',204
+
+
+def issue_partial_refund(cfg, order_id, request_key, merchandise_cents, shipping_cents, tax_cents):
+    if not provider_ready(cfg): raise ValueError('Payment provider is not configured')
+    previous = store.partial_refund_by_request(cfg['database'], request_key)
+    if previous:
+        if previous['order_id'] != str(order_id) or tuple(previous[k] for k in ('merchandise_cents','shipping_cents','tax_cents')) != (merchandise_cents,shipping_cents,tax_cents):
+            raise ValueError('Refund key already used for another request')
+        return previous
+    order=store.get_order(cfg['database'], order_id)
+    if not order or not order.get('paypal_order_id'): raise ValueError('Order is unavailable')
+    remote=paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
+    capture_id,_=verified_capture(remote,order,cfg,allow_partial_refunded=True)
+    if capture_id != order.get('capture_id'): raise ValueError('Capture does not match')
+    refund, created = store.begin_partial_refund(cfg['database'], order_id, request_key, merchandise_cents, shipping_cents, tax_cents)
+    if not created:
+        return refund
+    try:
+        result = paypal(cfg, 'POST', '/v2/payments/captures/' + capture_id + '/refund',
+                        body={'amount':{'currency_code':'USD','value':money(refund['amount_cents'])}, 'custom_id':refund['id']},
+                        request_id='partial-' + refund['id'])
+        amount = result.get('amount') or {}
+        if result.get('status') != 'COMPLETED' or not result.get('id') or result.get('custom_id') != refund['id'] or amount.get('currency_code') != 'USD' or amount.get('value') != money(refund['amount_cents']):
+            raise ValueError('Refund requires reconciliation')
+        store.finish_partial_refund(cfg['database'],refund['id'],result['id'])
+    except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
+        store.uncertain_partial_refund(cfg['database'],refund['id'])
+        raise ValueError('Refund requires reconciliation')
+    return store.partial_refund(cfg['database'],refund['id'])
+
+
+def reconcile_partial_refund(cfg, refund_id, provider_id):
+    if not provider_ready(cfg) or not re.fullmatch(r'[A-Za-z0-9]{1,100}',provider_id or ''):
+        raise ValueError('Refund information is invalid')
+    refund=store.partial_refund(cfg['database'],refund_id)
+    if not refund or refund['status'] not in ('in_progress','uncertain','completed'):
+        raise ValueError('Refund is unavailable')
+    result=paypal(cfg,'GET','/v2/payments/refunds/'+provider_id)
+    amount=result.get('amount') or {}
+    links=[x.get('href','') for x in result.get('links',[]) if x.get('rel')=='up']
+    allowed=('api-m.sandbox.paypal.com','api.sandbox.paypal.com') if cfg['mode']=='sandbox' else ('api-m.paypal.com','api.paypal.com')
+    parsed=urlparse(links[0]) if len(links)==1 else None
+    if (result.get('id')!=provider_id or result.get('status')!='COMPLETED' or result.get('custom_id')!=refund['id'] or
+        amount.get('currency_code')!='USD' or amount.get('value')!=money(refund['amount_cents']) or
+        not parsed or parsed.scheme!='https' or parsed.hostname not in allowed or
+        parsed.path!='/v2/payments/captures/'+refund['capture_id']):
+        raise ValueError('Provider refund does not match the recorded request')
+    store.finish_partial_refund(cfg['database'],refund_id,provider_id)
 
 
 def release_pending_order(cfg, order_id):
@@ -638,6 +689,13 @@ def admin():
                     store.uncertain_refund(cfg['database'], order_id)
                     raise ValueError('Refund requires reconciliation')
                 flash('Refund recorded. Inventory remains allocated for review.', 'success')
+            elif request.form.get('action')=='partial_refund':
+                result = issue_partial_refund(cfg,request.form['order_id'],request.form.get('request_key',''),
+                    int(request.form.get('merchandise_cents','0')),int(request.form.get('shipping_cents','0')),int(request.form.get('tax_cents','0')))
+                flash('Refund confirmed.' if result['status']=='completed' else 'Refund requires provider reconciliation before any retry.', 'success' if result['status']=='completed' else 'error')
+            elif request.form.get('action')=='reconcile_partial_refund':
+                reconcile_partial_refund(cfg,request.form['refund_id'],request.form.get('provider_refund_id','').strip())
+                flash('Refund verified and recorded.', 'success')
             elif request.form.get('action')=='shipping_delay':
                 store.queue_shipping_delay(cfg['database'], request.form['order_id'], request.form.get('message', ''), request.form.get('revised_date', ''), request.form.get('response_due', ''))
                 flash('Shipping update queued.', 'success')
@@ -661,7 +719,8 @@ def admin():
     try:
         with store.closing(store.connect(cfg['database'])) as db:
             notifications = [dict(row) for row in db.execute("SELECT * FROM notifications WHERE status != 'sent' ORDER BY id DESC LIMIT 500")]
-        return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),notifications=notifications,delays=store.shipping_delay_history(cfg['database']),money=money)
+        order_list = store.orders(cfg['database'])
+        return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=order_list,notifications=notifications,delays=store.shipping_delay_history(cfg['database']),partial_refunds=store.partial_refund_history(cfg['database']),refund_keys={o['id']:secrets.token_hex(16) for o in order_list},money=money)
     except (sqlite3.Error,RuntimeError):
         current_app.logger.exception('Cookbook preorder admin unavailable')
         return render_template('cookbook_preorder_unavailable.html'),503

@@ -41,6 +41,14 @@ def initialize(path):
         CREATE TABLE IF NOT EXISTS refunds (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), status TEXT NOT NULL,
           amount_cents INTEGER NOT NULL, provider_refund_id TEXT UNIQUE, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS refund_adjustments (
+          id TEXT PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), request_key TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL CHECK(status IN ('in_progress','uncertain','completed')),
+          merchandise_cents INTEGER NOT NULL CHECK(merchandise_cents >= 0),
+          shipping_cents INTEGER NOT NULL CHECK(shipping_cents >= 0),
+          tax_cents INTEGER NOT NULL CHECK(tax_cents >= 0),
+          amount_cents INTEGER NOT NULL CHECK(amount_cents > 0), provider_refund_id TEXT UNIQUE,
+          created_at TEXT NOT NULL, completed_at TEXT);
         CREATE TABLE IF NOT EXISTS fulfillment (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), shipped_at TEXT, tracking_number TEXT NOT NULL DEFAULT '');
         CREATE TABLE IF NOT EXISTS physical_stock (
@@ -310,6 +318,8 @@ def begin_refund(path, order_id):
             row = db.execute("SELECT o.status,o.total_cents,p.capture_id FROM orders o JOIN payments p ON p.order_id=o.id WHERE o.id=?", (str(order_id),)).fetchone()
             if not row or row['status'] != 'paid' or not row['capture_id']:
                 raise ValueError('Only a captured payment can be refunded')
+            if db.execute('SELECT 1 FROM refund_adjustments WHERE order_id=?', (str(order_id),)).fetchone():
+                raise ValueError('Existing partial refunds require balance review')
             db.execute("INSERT INTO refunds(order_id,status,amount_cents,created_at) VALUES (?,'in_progress',?,?)", (str(order_id), row['total_cents'], datetime.now(timezone.utc).isoformat()))
             db.commit()
             return dict(row)
@@ -343,6 +353,8 @@ def record_verified_full_refund(path, capture_id, refund_id, amount_cents):
                 return False
             if row['status'] not in ('paid', 'refunded') or row['total_cents'] != amount_cents:
                 raise ValueError('Refund requires manual reconciliation')
+            if db.execute('SELECT 1 FROM refund_adjustments WHERE order_id=?', (row['id'],)).fetchone():
+                raise ValueError('Refund requires partial balance reconciliation')
             existing = db.execute('SELECT * FROM refunds WHERE order_id=?', (row['id'],)).fetchone()
             if existing and existing['status'] == 'completed':
                 if existing['provider_refund_id'] != refund_id: raise ValueError('Conflicting refund')
@@ -360,6 +372,92 @@ def record_verified_full_refund(path, capture_id, refund_id, amount_cents):
             return True
         except BaseException:
             db.rollback(); raise
+
+
+def begin_partial_refund(path, order_id, request_key, merchandise_cents, shipping_cents, tax_cents):
+    import uuid
+    parts = (merchandise_cents, shipping_cents, tax_cents)
+    if not re.fullmatch(r'[A-Za-z0-9_-]{16,100}', request_key or '') or any(type(n) is not int or n < 0 for n in parts) or not sum(parts):
+        raise ValueError('Invalid refund request')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            existing = db.execute('SELECT * FROM refund_adjustments WHERE request_key=?', (request_key,)).fetchone()
+            if existing:
+                if existing['order_id'] != str(order_id) or tuple(existing[k] for k in ('merchandise_cents','shipping_cents','tax_cents')) != parts:
+                    raise ValueError('Refund key already used for another request')
+                db.commit(); return dict(existing), False
+            row = db.execute("SELECT o.status,o.subtotal_cents,o.shipping_cents,o.tax_cents,o.total_cents,p.capture_id FROM orders o JOIN payments p ON p.order_id=o.id WHERE o.id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'paid' or not row['capture_id'] or db.execute('SELECT 1 FROM refunds WHERE order_id=?', (str(order_id),)).fetchone():
+                raise ValueError('Refund requires manual review')
+            if db.execute("SELECT 1 FROM refund_adjustments WHERE order_id=? AND status IN ('in_progress','uncertain')", (str(order_id),)).fetchone():
+                raise ValueError('A refund is awaiting reconciliation')
+            prior = db.execute("SELECT COALESCE(SUM(merchandise_cents),0),COALESCE(SUM(shipping_cents),0),COALESCE(SUM(tax_cents),0) FROM refund_adjustments WHERE order_id=? AND status='completed'", (str(order_id),)).fetchone()
+            limits = (row['subtotal_cents'],row['shipping_cents'],row['tax_cents'])
+            if any(type(n) is not int or n < 0 for n in limits) or type(row['total_cents']) is not int:
+                raise ValueError('Original order totals are unavailable')
+            if any(prior[i]+parts[i] > limits[i] for i in range(3)) or sum(parts)+sum(prior) > row['total_cents']:
+                raise ValueError('Refund exceeds the remaining balance')
+            refund_id = str(uuid.uuid4())
+            db.execute("INSERT INTO refund_adjustments(id,order_id,request_key,status,merchandise_cents,shipping_cents,tax_cents,amount_cents,created_at) VALUES (?,?,?,'in_progress',?,?,?,?,?)", (refund_id,str(order_id),request_key,*parts,sum(parts),datetime.now(timezone.utc).isoformat()))
+            result = dict(db.execute('SELECT * FROM refund_adjustments WHERE id=?', (refund_id,)).fetchone())
+            result['capture_id'] = row['capture_id']
+            db.commit(); return result, True
+        except BaseException:
+            db.rollback(); raise
+
+
+def finish_partial_refund(path, refund_id, provider_id):
+    if not re.fullmatch(r'[A-Za-z0-9]{1,100}', provider_id or ''): raise ValueError('Invalid provider refund')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute('SELECT * FROM refund_adjustments WHERE id=?', (str(refund_id),)).fetchone()
+            if not row: raise ValueError('Refund is not recorded')
+            if row['status'] == 'completed':
+                if row['provider_refund_id'] != provider_id: raise ValueError('Conflicting refund')
+                db.commit(); return
+            if row['status'] not in ('in_progress','uncertain'): raise ValueError('Refund is not pending')
+            now=datetime.now(timezone.utc).isoformat()
+            db.execute("UPDATE refund_adjustments SET status='completed',provider_refund_id=?,completed_at=? WHERE id=?", (provider_id,now,str(refund_id)))
+            refunded=db.execute("SELECT COALESCE(SUM(amount_cents),0) FROM refund_adjustments WHERE order_id=? AND status='completed'", (row['order_id'],)).fetchone()[0]
+            total=db.execute('SELECT total_cents FROM orders WHERE id=?',(row['order_id'],)).fetchone()[0]
+            if refunded > total: raise ValueError('Refund exceeds captured total')
+            if refunded == total: db.execute("UPDATE orders SET status='refunded' WHERE id=? AND status='paid'", (row['order_id'],))
+            db.execute('INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,?,?)', (row['order_id'],'partial_refund:'+str(refund_id),now))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def uncertain_partial_refund(path, refund_id):
+    with closing(connect(path)) as db:
+        db.execute("UPDATE refund_adjustments SET status='uncertain' WHERE id=? AND status='in_progress'", (str(refund_id),))
+
+
+def partial_refund(path, refund_id):
+    with closing(connect(path)) as db:
+        row=db.execute('SELECT a.*,p.capture_id FROM refund_adjustments a JOIN payments p ON p.order_id=a.order_id WHERE a.id=?',(str(refund_id),)).fetchone()
+        return dict(row) if row else None
+
+
+def partial_refund_by_request(path, request_key):
+    with closing(connect(path)) as db:
+        row=db.execute('SELECT * FROM refund_adjustments WHERE request_key=?',(str(request_key),)).fetchone()
+        return dict(row) if row else None
+
+
+def partial_refund_history(path):
+    with closing(connect(path)) as db:
+        return [dict(row) for row in db.execute('SELECT * FROM refund_adjustments ORDER BY created_at DESC LIMIT 500')]
+
+
+def known_partial_refund(path, capture_id, provider_id, amount_cents):
+    with closing(connect(path)) as db:
+        row=db.execute('SELECT a.amount_cents,a.status FROM refund_adjustments a JOIN payments p ON p.order_id=a.order_id WHERE p.capture_id=? AND a.provider_refund_id=?',(capture_id,provider_id)).fetchone()
+        if not row: return False
+        if row['status'] != 'completed' or row['amount_cents'] != amount_cents: raise ValueError('Conflicting refund')
+        return True
 
 
 def uncertain_refund(path, order_id):

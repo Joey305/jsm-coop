@@ -148,6 +148,55 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(rows, [('admin_order_confirmation', 1), ('order_confirmation', 1)])
         self.assertEqual(store.get_order(self.path, order['id'])['status'], 'paid')
 
+    def test_partial_refund_idempotency_balance_and_reconciliation(self):
+        import sqlite3
+        csrf=self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
+        order=store.orders(self.path)[0]
+        unit={'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])}}]}}
+        complete={'id':'ORDER123','status':'COMPLETED','purchase_units':[unit]}
+        calls=[]
+        def provider(cfg,method,path,**kwargs):
+            calls.append((method,path))
+            if path.endswith('/refund'):
+                return {'id':'REFPART1','status':'COMPLETED','custom_id':kwargs['body']['custom_id'],'amount':kwargs['body']['amount']}
+            return complete
+        key='a'*32
+        with site.app.app_context(),patch.object(checkout,'paypal',side_effect=provider):
+            cfg=checkout.settings()
+            first=checkout.issue_partial_refund(cfg,order['id'],key,1000,0,70)
+            again=checkout.issue_partial_refund(cfg,order['id'],key,1000,0,70)
+            self.assertEqual((first['status'],again['status']),('completed','completed'))
+            self.assertEqual(sum(path.endswith('/refund') for _,path in calls),1)
+            with self.assertRaises(ValueError): checkout.issue_partial_refund(cfg,order['id'],key,1001,0,70)
+            with self.assertRaises(ValueError): checkout.issue_partial_refund(cfg,order['id'],'b'*32,order['subtotal_cents'],0,0)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT status,amount_cents FROM refund_adjustments").fetchone(),('completed',1070))
+            self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE kind LIKE 'partial_refund:%'").fetchone()[0],1)
+        self.assertEqual(store.get_order(self.path,order['id'])['status'],'paid')
+        self.assertTrue(store.known_partial_refund(self.path,'CAP123','REFPART1',1070))
+        with self.assertRaises(ValueError): store.begin_refund(self.path,order['id'])
+
+    def test_uncertain_partial_refund_is_not_repeated_and_can_be_verified(self):
+        import requests
+        csrf=self.begin();self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
+        order=store.orders(self.path)[0]
+        unit={'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])}}]}}
+        complete={'id':'ORDER123','status':'COMPLETED','purchase_units':[unit]};calls=[]
+        def provider(cfg,method,path,**kwargs):
+            calls.append((method,path))
+            if path.endswith('/refund'): raise requests.Timeout()
+            if '/refunds/' in path:return {'id':'REFPART2','status':'COMPLETED','custom_id':pending['id'],'amount':{'currency_code':'USD','value':'1.00'},'links':[{'rel':'up','href':'https://api-m.sandbox.paypal.com/v2/payments/captures/CAP123'}]}
+            return complete
+        with site.app.app_context(),patch.object(checkout,'paypal',side_effect=provider):
+            cfg=checkout.settings();key='c'*32
+            with self.assertRaises(ValueError):checkout.issue_partial_refund(cfg,order['id'],key,100,0,0)
+            pending=checkout.issue_partial_refund(cfg,order['id'],key,100,0,0)
+            self.assertEqual(pending['status'],'uncertain')
+            self.assertEqual(sum(path.endswith('/refund') for _,path in calls),1)
+            checkout.reconcile_partial_refund(cfg,pending['id'],'REFPART2')
+            self.assertEqual(store.partial_refund(self.path,pending['id'])['status'],'completed')
+
     def test_verified_full_refund_webhook_is_idempotent_and_partial_is_blocked(self):
         csrf = self.begin()
         self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token': csrf})

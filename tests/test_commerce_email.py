@@ -60,6 +60,20 @@ class EmailTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status,attempts FROM notifications WHERE kind='order_confirmation'").fetchone(), ('sent',2))
         self.assertEqual(store.get_order(self.path, self.id)['status'], 'paid')
 
+    def test_partial_refund_confirmation_uses_persisted_breakdown(self):
+        adjustment,created=store.begin_partial_refund(self.path,self.id,'d'*32,1000,0,70)
+        self.assertTrue(created)
+        store.finish_partial_refund(self.path,adjustment['id'],'PARTIAL1')
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE notifications SET status='sent' WHERE kind IN ('order_confirmation','admin_order_confirmation')")
+        with patch('commerce_email.smtplib.SMTP') as smtp:
+            self.assertTrue(email.process_one(self.cfg))
+            message=smtp.return_value.__enter__.return_value.send_message.call_args.args[0]
+        body=message.get_body(preferencelist=('plain',)).get_content()
+        self.assertIn('Refund amount: $10.70',body)
+        self.assertIn('merchandise $10.00; shipping $0.00; tax $0.70',body)
+        self.assertEqual(message['To'],'owner@example.com')
+
     def test_distinct_delay_notices_retain_content_and_use_owner_inbox(self):
         store.queue_shipping_delay(self.path, self.id, 'A printer delay.', '2027-02-20', '2027-02-01')
         store.queue_shipping_delay(self.path, self.id, 'A further delay.', '2027-03-20', '2027-03-01')
