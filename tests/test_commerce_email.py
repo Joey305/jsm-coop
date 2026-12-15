@@ -48,6 +48,18 @@ class EmailTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status,attempts,last_error FROM notifications WHERE kind='order_confirmation'").fetchone(), ('retry',1,'OSError'))
         self.assertEqual(store.get_order(self.path,self.id)['status'], 'paid')
 
+    def test_failed_delivery_retries_without_changing_paid_order(self):
+        with patch('commerce_email.smtplib.SMTP', side_effect=OSError('offline')):
+            email.process_one(self.cfg)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE notifications SET next_attempt_at=NULL WHERE kind='order_confirmation'")
+        with patch('commerce_email.smtplib.SMTP') as smtp:
+            email.process_one(self.cfg)
+            smtp.return_value.__enter__.return_value.send_message.assert_called_once()
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT status,attempts FROM notifications WHERE kind='order_confirmation'").fetchone(), ('sent',2))
+        self.assertEqual(store.get_order(self.path, self.id)['status'], 'paid')
+
     def test_incomplete_sandbox_config_fails_closed(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError): email.config()
 
