@@ -89,6 +89,17 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(response.status_code,409)
         self.assertIn(b'href="https://jsmcoop.com/contact"',response.data)
 
+    def test_paypal_checkout_uses_the_taxed_shipping_address(self):
+        self.begin()
+        order = store.orders(self.path)[0]
+        with site.app.test_request_context('/'):
+            body = checkout.paypal_body(order)
+        self.assertEqual(body['payment_source']['paypal']['experience_context']['shipping_preference'], 'SET_PROVIDED_ADDRESS')
+        self.assertEqual(body['purchase_units'][0]['shipping']['address'], {
+            'address_line_1': '1 Test St', 'admin_area_2': 'Miami',
+            'admin_area_1': 'FL', 'postal_code': '33032', 'country_code': 'US'})
+        self.assertEqual(body['purchase_units'][0]['shipping']['name']['full_name'], 'Test Buyer')
+
     def test_checkout_capture_and_restart(self):
         csrf=self.begin()
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)

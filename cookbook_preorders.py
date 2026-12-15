@@ -90,15 +90,21 @@ def paypal_body(order):
         if item['sku'] in ('paperback','hardcover'):
             entry['image_url']=cover_url
         items.append(entry)
+    address = order['address']
+    paypal_address = {'address_line_1': address['line1'], 'admin_area_2': address['city'],
+                      'admin_area_1': address['state'], 'postal_code': address['postal_code'],
+                      'country_code': address['country'].upper()}
+    if address.get('line2'): paypal_address['address_line_2'] = address['line2']
     return {
         'intent': 'CAPTURE',
         'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description':'JSM Cooperative sandbox order', 'items':items,
+            'shipping': {'name': {'full_name': order['name']}, 'address': paypal_address},
             'amount': {'currency_code':'USD','value':money(order['total_cents']), 'breakdown': {
                 'item_total':{'currency_code':'USD','value':money(order['subtotal_cents'])},
                 'shipping':{'currency_code':'USD','value':money(order['shipping_cents'])},
                 'tax_total':{'currency_code':'USD','value':money(order['tax_cents'])}}}}],
         'payment_source': {'paypal': {'experience_context': {
-            'user_action':'CONTINUE', 'shipping_preference':'GET_FROM_FILE',
+            'user_action':'CONTINUE', 'shipping_preference':'SET_PROVIDED_ADDRESS',
             'return_url':current_app.config['SITE_DOMAIN'].rstrip('/') + url_for('cookbook_preorders.approved'),
             'cancel_url':current_app.config['SITE_DOMAIN'].rstrip('/') + url_for('cookbook_preorders.cancelled')}}},
     }
@@ -291,7 +297,11 @@ def approved():
         remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
         shipping = approved_shipping(remote, order)
         store.save_review(cfg['database'], order['id'], shipping)
-    except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
+    except ValueError as exc:
+        current_app.logger.warning('Sandbox preorder review could not be verified')
+        mismatch = str(exc) == 'PayPal shipping address does not match the entered address'
+        return render_template('cookbook_preorder_review.html', order=order, address_mismatch=mismatch), 409
+    except (requests.RequestException, KeyError, sqlite3.Error):
         current_app.logger.warning('Sandbox preorder review could not be verified')
         return render_template('cookbook_preorder_review.html', order=order), 409
     return render_template('cookbook_preorder_confirm.html',order=order,shipping=shipping,csrf=csrf_token(),money=money)
