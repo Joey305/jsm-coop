@@ -46,11 +46,30 @@ def settings():
     }
 
 
+def provider_ready(cfg):
+    """Provider reconciliation may remain available when new purchases are disabled."""
+    if (cfg['mode'] not in ('sandbox', 'production') or not os.path.isabs(cfg['database'])
+            or not os.path.isfile(cfg['database'])
+            or not all(cfg.get(k) for k in ('client','secret','webhook_id'))
+            or not current_app.secret_key or current_app.secret_key == 'dev-change-me'):
+        return False
+    try:
+        from pathlib import Path
+        with sqlite3.connect(Path(cfg['database']).resolve().as_uri()+'?mode=ro', uri=True) as db:
+            marked = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_identity'").fetchone()
+            marker = db.execute('SELECT environment FROM deployment_identity').fetchone() if marked else None
+            production = bool(marker and marker[0] == 'production')
+        if (cfg['mode'] == 'production') != production: return False
+    except sqlite3.Error:
+        return False
+    return cfg['mode'] != 'production' or bool(re.fullmatch(r'[A-Za-z0-9]{1,40}', cfg.get('merchant_id', '')))
+
+
 def ready(cfg):
-    return (cfg['mode'] == 'sandbox' and os.path.isabs(cfg['database'])
-            and bool(cfg['client'] and cfg['secret'] and cfg['webhook_id'] and cfg['window'])
-            and cfg['us_shipping'] is not None
-            and current_app.secret_key and current_app.secret_key != 'dev-change-me')
+    # Production purchase activation remains unavailable until tax and release
+    # qualification are implemented; provider reconciliation is separate.
+    return (cfg['mode'] == 'sandbox' and provider_ready(cfg) and bool(cfg['window'])
+            and cfg['us_shipping'] is not None)
 
 
 def csrf_token():
@@ -156,7 +175,7 @@ def verify_payee(unit, cfg):
     if cfg and cfg.get('mode') == 'production':
         expected = cfg.get('merchant_id', '')
         actual = (unit.get('payee') or {}).get('merchant_id', '')
-        if not expected or not actual or not secrets.compare_digest(str(expected), str(actual)):
+        if not re.fullmatch(r'[A-Za-z0-9]{1,40}', str(expected)) or not re.fullmatch(r'[A-Za-z0-9]{1,40}', str(actual)) or not secrets.compare_digest(str(expected), str(actual)):
             raise ValueError('PayPal merchant does not match configured merchant')
 
 
@@ -430,8 +449,8 @@ def cancelled():
 
 def reconcile_paid_order(cfg, order_id):
     """Check PayPal without initiating a new payment or freeing inventory."""
-    if not ready(cfg):
-        raise ValueError('Sandbox is not configured')
+    if not provider_ready(cfg):
+        raise ValueError('Payment provider is not configured')
     order = store.get_order(cfg['database'], order_id)
     if not order or order['status'] not in ('capture_in_progress','payment_uncertain') or not order['paypal_order_id']:
         raise ValueError('Order cannot be reconciled')
@@ -443,7 +462,7 @@ def reconcile_paid_order(cfg, order_id):
 @bp.post('/paypal/cookbooks/webhook/')
 def webhook():
     cfg=settings()
-    if not ready(cfg): abort(503)
+    if not provider_ready(cfg): abort(503)
     event=request.get_json(silent=True)
     if not isinstance(event,dict): abort(400)
     verification={
@@ -457,7 +476,7 @@ def webhook():
     try:
         result=paypal(cfg,'POST','/v1/notifications/verify-webhook-signature',body=verification)
     except (requests.RequestException,KeyError,ValueError):
-        current_app.logger.warning('Sandbox webhook verification unavailable')
+        current_app.logger.warning('Webhook verification unavailable')
         return '',503
     if result.get('verification_status')!='SUCCESS':
         return '',400
@@ -471,13 +490,14 @@ def webhook():
             return '', 503
         parsed = urlparse(links[0])
         match = re.fullmatch(r'/v2/payments/captures/([A-Za-z0-9]{1,100})', parsed.path)
-        if parsed.scheme != 'https' or parsed.hostname not in ('api-m.sandbox.paypal.com', 'api.sandbox.paypal.com') or not match:
+        allowed_hosts = ('api-m.sandbox.paypal.com', 'api.sandbox.paypal.com') if cfg['mode'] == 'sandbox' else ('api-m.paypal.com', 'api.paypal.com')
+        if parsed.scheme != 'https' or parsed.hostname not in allowed_hosts or parsed.username or parsed.password or parsed.port not in (None,443) or not match:
             return '', 503
         dollars, cents = amount['value'].split('.')
         try:
             store.record_verified_full_refund(cfg['database'], match.group(1), refund_id, int(dollars)*100+int(cents))
         except (ValueError, sqlite3.Error):
-            current_app.logger.warning('Sandbox refund needs manual reconciliation')
+            current_app.logger.warning('Refund needs manual reconciliation')
             return '', 503
         return '', 204
     if event.get('event_type') != 'PAYMENT.CAPTURE.COMPLETED':
@@ -492,21 +512,21 @@ def webhook():
             return '',204
         if row['status'] in ('paid','shipped'):
             if row['capture_id'] == resource.get('id'):
-                current_app.logger.warning('Verified duplicate sandbox capture webhook acknowledged')
+                current_app.logger.warning('Verified duplicate capture webhook acknowledged')
                 return '',204
-            current_app.logger.warning('Verified sandbox capture webhook conflicts with recorded capture')
+            current_app.logger.warning('Verified capture webhook conflicts with recorded capture')
             return '',409
         reconcile_paid_order(cfg,row['id'])
     except (requests.RequestException,KeyError,ValueError,sqlite3.Error):
-        current_app.logger.warning('Sandbox webhook reconciliation needs retry')
+        current_app.logger.warning('Webhook reconciliation needs retry')
         return '',503
     return '',204
 
 
 def release_pending_order(cfg, order_id):
     """Release only after checking PayPal; never release an uncertain capture."""
-    if not ready(cfg):
-        raise ValueError('Sandbox is not configured')
+    if not provider_ready(cfg):
+        raise ValueError('Payment provider is not configured')
     order = store.get_order(cfg['database'], order_id)
     if not order or order['status'] != 'pending':
         raise ValueError('This reservation cannot be released')
