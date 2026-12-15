@@ -1,0 +1,17 @@
+[Unit]
+Description=JSM production commerce email outbox
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/jsm-commerce-production/app
+EnvironmentFile=%h/jsm-commerce-production/config/production.env
+EnvironmentFile=%h/jsm-commerce-production/config/email.env
+ExecStart=%h/jsm-commerce-sandbox/venv/bin/python -u commerce_email.py
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
