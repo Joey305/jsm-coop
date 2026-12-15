@@ -15,6 +15,7 @@ from flask import Blueprint, Response, abort, current_app, flash, redirect, rend
 
 import preorder_store as store
 import sandbox_tax
+import production_tax
 
 bp = Blueprint('cookbook_preorders', __name__)
 API = 'https://api-m.sandbox.paypal.com'
@@ -39,6 +40,8 @@ def settings():
         'secret': config.get(prefix + 'SECRET', ''),
         'webhook_id': config.get(prefix + 'WEBHOOK_ID', ''),
         'merchant_id': config.get('COOKBOOK_LIVE_MERCHANT_ID', '') if mode == 'production' else '',
+        'release_qualified': config.get('COOKBOOK_PRODUCTION_RELEASE_QUALIFIED', '') == '1',
+        'purchase_gate_file': config.get('COOKBOOK_PRODUCTION_GATE_FILE', ''),
         'us_shipping': cents('COOKBOOK_US_SHIPPING_CENTS'),
         'ca_shipping': cents('COOKBOOK_CA_SHIPPING_CENTS'),
         'ca_additional': cents('COOKBOOK_CA_ADDITIONAL_CENTS'),
@@ -65,11 +68,33 @@ def provider_ready(cfg):
     return cfg['mode'] != 'production' or bool(re.fullmatch(r'[A-Za-z0-9]{1,40}', cfg.get('merchant_id', '')))
 
 
+def production_purchase_gate(path):
+    """Read the explicit owner gate on every request; absence fails closed."""
+    import stat
+    if not path or not os.path.isabs(path) or not hasattr(os, 'O_NOFOLLOW'): return False
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return False
+            return os.read(fd, 32) == b'enabled\n'
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
 def ready(cfg):
-    # Production purchase activation remains unavailable until tax and release
-    # qualification are implemented; provider reconciliation is separate.
-    return (cfg['mode'] == 'sandbox' and provider_ready(cfg) and bool(cfg['window'])
-            and cfg['us_shipping'] is not None)
+    if not provider_ready(cfg) or not cfg.get('window') or cfg.get('us_shipping') is None:
+        return False
+    if cfg['mode'] == 'sandbox': return True
+    return cfg['mode'] == 'production' and cfg.get('release_qualified') is True and production_purchase_gate(cfg.get('purchase_gate_file', ''))
+
+
+@bp.app_context_processor
+def commerce_template_context():
+    return {'commerce_sandbox': current_app.config.get('COOKBOOK_PREORDER_MODE') != 'production'}
 
 
 def csrf_token():
@@ -164,7 +189,18 @@ def owned_order(cfg):
 
 def current_tax_quote(order):
     quote = order.get('tax_quote') or {}
-    if order.get('address', {}).get('state', '').strip().upper() == 'FL':
+    state = order.get('address', {}).get('state', '').strip().upper()
+    if current_app.config.get('COOKBOOK_PREORDER_MODE') == 'production':
+        try:
+            cfg = settings()
+            with store.closing(store.connect(cfg['database'])) as db:
+                review = db.execute('SELECT policy,reviewed_at FROM jurisdiction_reviews WHERE state=?', (state,)).fetchone()
+            required = 'collect_florida' if state == 'FL' else 'no_collection'
+            if not review or review['policy'] != required or review['reviewed_at'] != quote.get('review_date'):
+                return False
+        except sqlite3.Error:
+            return False
+    if state == 'FL':
         from datetime import datetime
         from zoneinfo import ZoneInfo
         return quote.get('version') == str(datetime.now(ZoneInfo('America/New_York')).year)
@@ -220,6 +256,7 @@ def preorder():
     browse_ready = (cfg['mode'] == 'sandbox' and os.path.isabs(cfg['database'])
                     and bool(cfg['window']) and cfg['us_shipping'] is not None
                     and current_app.secret_key and current_app.secret_key != 'dev-change-me')
+    browse_ready = browse_ready or (cfg['mode'] == 'production' and configured)
     if not browse_ready or (request.method != 'GET' and not configured):
         return render_template('cookbook_preorder_unavailable.html'), 503
     cfg['checkout_configured'] = configured
@@ -248,6 +285,7 @@ def preorder():
 @bp.route('/shop/', methods=['GET','POST'])
 def shop():
     cfg=settings()
+    if cfg['mode'] == 'production': abort(404)
     if not ready(cfg): return render_template('cookbook_preorder_unavailable.html'),503
     try:
         products=store.product_catalog(cfg['database'])
@@ -284,11 +322,21 @@ def submit_cart(cfg, items):
     customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':state, 'postal_code':request.form.get('postal_code',''), 'country':country}}
     order=store.create_cart_reservation(cfg['database'],items,customer)
     try:
-        quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''), preorder_rate_year=2027)
+        if cfg['mode'] == 'production':
+            with store.closing(store.connect(cfg['database'])) as db:
+                review = db.execute('SELECT policy,evidence,reviewed_at FROM jurisdiction_reviews WHERE state=?', (state,)).fetchone()
+            quote = production_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'],
+                review=dict(review) if review else None,
+                reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''),
+                reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''))
+        else:
+            quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''), preorder_rate_year=2027)
         store.save_tax_quote(cfg['database'], order['id'], quote)
-    except (sandbox_tax.TaxUnavailable, ValueError, sqlite3.Error):
+    except (sandbox_tax.TaxUnavailable, production_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])
-        if state == 'FL':
+        if cfg['mode'] == 'production':
+            flash('We could not confirm the tax for this address. Please contact us for help.', 'error')
+        elif state == 'FL':
             flash('We could not calculate a reliable sandbox tax quote for this address. Enter the complete street address, including its direction and street type (such as Court or Avenue), and check the city and ZIP. Contact us if it still does not match.', 'error')
         else:
             flash('We could not calculate a reliable sandbox tax quote for this address. Please check the address or contact us for help.', 'error')
@@ -412,7 +460,7 @@ def capture():
 @bp.get('/books/diabetic-diets-2027/preorder/complete/')
 def complete():
     cfg=settings()
-    if not ready(cfg): abort(503)
+    if not provider_ready(cfg): abort(503)
     order=owned_order(cfg)
     if order['status'] not in ('paid','shipped'):
         return render_template('cookbook_preorder_review.html',order=order),409
@@ -422,13 +470,13 @@ def complete():
 @bp.route('/books/diabetic-diets-2027/preorder/cancelled/', methods=['GET','POST'])
 def cancelled():
     cfg=settings()
-    if not ready(cfg): abort(503)
+    if not provider_ready(cfg): abort(503)
     order=owned_order(cfg)
     if order['status'] in ('paid','shipped'):
         return redirect(url_for('cookbook_preorders.complete'))
     if order['status'] == 'cancelled':
         session.pop('cookbook_order_id', None)
-        flash('This sandbox reservation has already expired or been cancelled. No payment was taken through this checkout.', 'info')
+        flash('This reservation has already expired or been cancelled. No payment was taken through this checkout.', 'info')
         return redirect(url_for('cookbook_preorders.preorder'))
     if request.method == 'GET':
         return render_template('cookbook_preorder_cancel.html',order=order,csrf=csrf_token())
@@ -443,7 +491,7 @@ def cancelled():
     except (requests.RequestException, ValueError, KeyError, sqlite3.Error):
         return render_template('cookbook_preorder_review.html', order=order), 409
     session.pop('cookbook_order_id',None)
-    flash('Your sandbox checkout was cancelled. No payment was taken through this checkout.','info')
+    flash('Your checkout was cancelled. No payment was taken through this checkout.','info')
     return redirect(url_for('cookbook_preorders.preorder'))
 
 
@@ -569,9 +617,16 @@ def admin():
                 flash('Unpaid reservation released.','success')
             elif request.form.get('action')=='reconcile':
                 reconcile_paid_order(cfg,request.form['order_id'])
-                flash('Sandbox payment verified and order marked paid.','success')
+                flash('Payment verified and order marked paid.','success')
             elif request.form.get('action')=='refund':
                 order_id = request.form['order_id']
+                if cfg['mode'] == 'production':
+                    if not provider_ready(cfg): raise ValueError('Payment provider unavailable')
+                    original = store.get_order(cfg['database'], order_id)
+                    if not original or not original.get('paypal_order_id'): raise ValueError('Order unavailable')
+                    remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + original['paypal_order_id'])
+                    verified_id, _ = verified_capture(remote, original, cfg)
+                    if verified_id != original.get('capture_id'): raise ValueError('Capture does not match')
                 refund = store.begin_refund(cfg['database'], order_id)
                 try:
                     result = paypal(cfg, 'POST', '/v2/payments/captures/' + refund['capture_id'] + '/refund', body={'amount': {'currency_code':'USD','value':money(refund['total_cents'])}}, request_id=order_id.replace('-', '') + '-r')
@@ -582,7 +637,7 @@ def admin():
                 except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
                     store.uncertain_refund(cfg['database'], order_id)
                     raise ValueError('Refund requires reconciliation')
-                flash('Sandbox refund recorded. Inventory remains allocated for review.', 'success')
+                flash('Refund recorded. Inventory remains allocated for review.', 'success')
             elif request.form.get('action')=='shipping_delay':
                 store.queue_shipping_delay(cfg['database'], request.form['order_id'], request.form.get('message', ''), request.form.get('revised_date', ''), request.form.get('response_due', ''))
                 flash('Shipping update queued.', 'success')

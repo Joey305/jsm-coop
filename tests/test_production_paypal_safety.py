@@ -1,5 +1,7 @@
 import unittest
 import sqlite3
+import re
+import preorder_store as store
 import tempfile
 from pathlib import Path
 from deploy.randy_commerce.init_production_staging import initialize
@@ -48,6 +50,83 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
                 self.assertEqual(client.post('/paypal/cookbooks/webhook/',json=event).status_code,204)
             with sqlite3.connect(path) as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM notifications').fetchone()[0],0)
+
+    def test_simulated_production_checkout_gates_and_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            store.record_jurisdiction_review(path,'FL','collect_florida','Qualified test review')
+            config={'COOKBOOK_PREORDER_MODE':'production','JSM_COMMERCE_DB_PATH':path,
+                'COOKBOOK_LIVE_PAYPAL_CLIENT_ID':'client','COOKBOOK_LIVE_PAYPAL_SECRET':'secret',
+                'COOKBOOK_LIVE_PAYPAL_WEBHOOK_ID':'webhook','COOKBOOK_LIVE_MERCHANT_ID':'MERCHANT',
+                'COOKBOOK_PRODUCTION_RELEASE_QUALIFIED':'1','COOKBOOK_PRODUCTION_GATE_FILE':str(base/'purchase.gate'),
+                'COOKBOOK_US_SHIPPING_CENTS':'795','COOKBOOK_SHIPPING_WINDOW':'January',
+                'FLORIDA_ADDRESS_REFERENCE_DB_PATH':'fixture','FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH':'fixture',
+                'SECRET_KEY':'test-secret','SITE_DOMAIN':'https://example.test','TESTING':True}
+            gate=base/'purchase.gate'; gate.write_text('enabled\n'); gate.chmod(0o600)
+            address={'address_line_1':'1 Test St','admin_area_2':'Miami','admin_area_1':'FL','postal_code':'33101','country_code':'US'}
+            found={'county':'MIAMI-DADE','county_id':'086','source':'fixture','dataset_sha256':'fixture','dataset_effective':'fixture','dataset_authenticity':'fixture'}
+            calls=[]
+            def paypal(cfg,method,url,**kwargs):
+                calls.append((method,url))
+                if 'verify-webhook' in url: return {'verification_status':'SUCCESS'}
+                if url=='/v2/checkout/orders':
+                    self.assertEqual(kwargs['body']['purchase_units'][0]['payee']['merchant_id'],'MERCHANT')
+                    return {'id':'ORDERLIVE','links':[{'rel':'approve','href':'https://www.paypal.com/checkoutnow?token=ORDERLIVE'}]}
+                order=store.orders(path)[0]
+                unit={'custom_id':order['id'],'payee':{'merchant_id':'MERCHANT'},'amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])},'shipping':{'name':{'full_name':'Test Buyer'},'address':address}}
+                if method=='GET':return {'id':'ORDERLIVE','status':'APPROVED','purchase_units':[unit]}
+                unit['payments']={'captures':[{'id':'CAPTURELIVE','status':'COMPLETED','amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])}}]}
+                return {'id':'ORDERLIVE','status':'COMPLETED','purchase_units':[unit]}
+            with patch.dict(site.app.config,config), patch.object(checkout,'paypal',side_effect=paypal), patch('production_tax.lookup',return_value=found):
+                client=site.app.test_client();page=client.get('/books/diabetic-diets-2027/preorder/')
+                self.assertEqual(page.status_code,200);self.assertNotIn(b'SANDBOX TEST',page.data)
+                csrf=re.search(rb'name="csrf_token" value="([^"]+)',page.data).group(1).decode()
+                form={'csrf_token':csrf,'paperback':'1','hardcover':'0','country':'US','name':'Test Buyer','email':'buyer@example.test','line1':'1 Test St','city':'Miami','state':'FL','postal_code':'33101'}
+                quote=client.post('/books/diabetic-diets-2027/preorder/',data=form)
+                self.assertEqual(quote.status_code,303)
+                self.assertNotIn(b'SANDBOX TEST',client.get(quote.location).data)
+                self.assertEqual(client.post(quote.location,data={'csrf_token':csrf}).status_code,303)
+                self.assertEqual(client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDERLIVE').status_code,200)
+                self.assertEqual(client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
+                order=store.orders(path)[0];self.assertEqual(order['status'],'paid');self.assertEqual(order['total_cents'],4381)
+                gate.unlink()
+                self.assertEqual(client.get('/books/diabetic-diets-2027/preorder/').status_code,503)
+                self.assertEqual(client.get('/books/diabetic-diets-2027/preorder/complete/').status_code,200)
+                event={'event_type':'PAYMENT.CAPTURE.COMPLETED','resource':{'id':'CAPTURELIVE','supplementary_data':{'related_ids':{'order_id':'ORDERLIVE'}}}}
+                self.assertEqual(client.post('/paypal/cookbooks/webhook/',json=event).status_code,204)
+                self.assertEqual(sum(url.endswith('/capture') for _,url in calls),1)
+
+    def test_revoked_review_invalidates_an_existing_quote(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            store.record_jurisdiction_review(path,'FL','collect_florida','Qualified test review')
+            with sqlite3.connect(path) as db:
+                reviewed=db.execute("SELECT reviewed_at FROM jurisdiction_reviews WHERE state='FL'").fetchone()[0]
+            order={'address':{'state':'FL'},'tax_quote':{'version':str(datetime.now(ZoneInfo('America/New_York')).year),'review_date':reviewed}}
+            with patch.dict(site.app.config,{'COOKBOOK_PREORDER_MODE':'production','JSM_COMMERCE_DB_PATH':path}), site.app.app_context():
+                self.assertTrue(checkout.current_tax_quote(order))
+                store.record_jurisdiction_review(path,'FL','hold','Review withdrawn')
+                self.assertFalse(checkout.current_tax_quote(order))
+
+    def test_completed_capture_requires_configured_merchant(self):
+        order={'paypal_order_id':'ORDERLIVE','id':'order-id','country':'US','total_cents':4381,'approved_shipping':None}
+        payload={'id':'ORDERLIVE','status':'COMPLETED','purchase_units':[{'custom_id':'order-id','payee':{'merchant_id':'OTHER'},'shipping':{'name':{'full_name':'Test'},'address':{'address_line_1':'1 Test St','admin_area_2':'Miami','postal_code':'33101','country_code':'US'}},'payments':{'captures':[{'id':'CAP','status':'COMPLETED','amount':{'currency_code':'USD','value':'43.81'}}]}}]}
+        with self.assertRaises(ValueError): checkout.verified_capture(payload,order,{'mode':'production','merchant_id':'MERCHANT'})
+
+    def test_purchase_gate_rejects_missing_unsafe_and_symlink_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'gate'
+            self.assertFalse(checkout.production_purchase_gate(str(path)))
+            path.write_text('enabled\n'); path.chmod(0o644)
+            self.assertFalse(checkout.production_purchase_gate(str(path)))
+            path.chmod(0o600)
+            self.assertTrue(checkout.production_purchase_gate(str(path)))
+            link=Path(tmp)/'link';link.symlink_to(path)
+            self.assertFalse(checkout.production_purchase_gate(str(link)))
+            path.write_text('enabled')
+            self.assertFalse(checkout.production_purchase_gate(str(path)))
 
     def test_production_approval_host_and_merchant_fail_closed(self):
         cfg = {'mode':'production', 'merchant_id':'MERCHANT'}
