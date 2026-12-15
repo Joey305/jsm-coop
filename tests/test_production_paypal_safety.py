@@ -128,6 +128,24 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
             path.write_text('enabled')
             self.assertFalse(checkout.production_purchase_gate(str(path)))
 
+    def test_private_production_admin_login_has_csrf_and_throttle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod';initialize(base);path=str(base/'data'/'commerce.sqlite3')
+            config={'COOKBOOK_PREORDER_MODE':'production','JSM_COMMERCE_DB_PATH':path,'SECRET_KEY':'production-test-secret','TESTING':True}
+            with patch.dict(site.app.config,config), patch.dict('os.environ',{'ADMIN_USERNAME':'owner','ADMIN_PASSWORD':'long-test-password'}):
+                client=site.app.test_client()
+                self.assertEqual(client.post('/admin/login',data={'username':'owner','password':'long-test-password'}).status_code,400)
+                page=client.get('/admin/login')
+                csrf=re.search(rb'name="csrf_token" value="([^"]+)',page.data).group(1).decode()
+                login=client.post('/admin/login',data={'username':'owner','password':'long-test-password','csrf_token':csrf})
+                self.assertEqual(login.status_code,302)
+                self.assertEqual(client.get('/admin/cookbook-preorders/').status_code,200)
+                with sqlite3.connect(path) as db:db.execute('DELETE FROM admin_login_attempts')
+                bad=site.app.test_client();page=bad.get('/admin/login')
+                token=re.search(rb'name="csrf_token" value="([^"]+)',page.data).group(1).decode()
+                for _ in range(10):self.assertEqual(bad.post('/admin/login',data={'username':'owner','password':'wrong','csrf_token':token}).status_code,200)
+                self.assertEqual(bad.post('/admin/login',data={'username':'owner','password':'wrong','csrf_token':token}).status_code,429)
+
     def test_production_approval_host_and_merchant_fail_closed(self):
         cfg = {'mode':'production', 'merchant_id':'MERCHANT'}
         link = {'links':[{'rel':'approve','href':'https://www.paypal.com/checkoutnow?token=test'}]}

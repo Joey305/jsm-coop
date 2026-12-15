@@ -45,6 +45,8 @@ def initialize(path):
         CREATE TABLE IF NOT EXISTS commerce_settings (
             key TEXT PRIMARY KEY, value INTEGER NOT NULL CHECK(value >= 0));
         INSERT OR IGNORE INTO commerce_settings VALUES ('shipping_cents',795),('free_shipping_threshold_cents',8000);
+        CREATE TABLE IF NOT EXISTS admin_login_attempts (
+            id INTEGER PRIMARY KEY, attempted_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS jurisdiction_reviews (
             state TEXT PRIMARY KEY, policy TEXT NOT NULL CHECK(policy IN ('hold','collect_florida','no_collection')),
             evidence TEXT NOT NULL, reviewed_at TEXT NOT NULL);

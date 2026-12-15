@@ -3,6 +3,7 @@ import os
 import re
 import json
 import base64
+import hmac
 import csv
 import io
 import sqlite3
@@ -4424,17 +4425,41 @@ def admin_dashboard():
 @app.route("/admin/login", methods=["GET", "POST"])
 def admin_login():
     if request.method == "POST":
+        production = app.config.get("COOKBOOK_PREORDER_MODE") == "production"
+        if production:
+            expected_csrf=session.get("admin_csrf_token", "")
+            supplied_csrf=request.form.get("csrf_token", "")
+            if not expected_csrf or not supplied_csrf or not hmac.compare_digest(expected_csrf.encode(), supplied_csrf.encode()): abort(400)
+            database=app.config.get("JSM_COMMERCE_DB_PATH", "")
+            if not os.path.isabs(database) or not os.path.isfile(database): abort(503)
+            try:
+                from contextlib import closing
+                from deploy.randy_jsmcoop.cookbook_inventory import connect
+                with closing(connect(database)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    cutoff=int(time.time())-300
+                    db.execute("DELETE FROM admin_login_attempts WHERE attempted_at < ?", (cutoff,))
+                    attempts=db.execute("SELECT count(*) FROM admin_login_attempts").fetchone()[0]
+                    if attempts >= 10:
+                        db.commit(); abort(429)
+                    db.execute("INSERT INTO admin_login_attempts(attempted_at) VALUES (?)", (int(time.time()),))
+                    db.commit()
+            except sqlite3.Error:
+                app.logger.warning("Production admin login throttle unavailable")
+                abort(503)
         username = request.form.get("username", "")
         password = request.form.get("password", "")
-
         expected_user = os.getenv("ADMIN_USERNAME", "admin")
         expected_pass = os.getenv("ADMIN_PASSWORD", "change-this-password")
-
-        if username == expected_user and password == expected_pass:
+        valid = (hmac.compare_digest(username.encode(), expected_user.encode()) and
+                 hmac.compare_digest(password.encode(), expected_pass.encode()))
+        if production and (expected_pass == 'change-this-password' or not app.secret_key or app.secret_key == 'dev-change-me'):
+            valid = False
+        if valid:
+            if production: session.clear()
             session["admin_logged_in"] = True
             flash("Welcome back.", "success")
             return redirect(url_for("admin_dashboard"))
-
         flash("Invalid login.", "error")
 
     return render_template("admin/login.html", title="Admin Login")
