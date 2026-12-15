@@ -60,6 +60,31 @@ class EmailTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status,attempts FROM notifications WHERE kind='order_confirmation'").fetchone(), ('sent',2))
         self.assertEqual(store.get_order(self.path, self.id)['status'], 'paid')
 
+    def test_production_routes_customer_and_admin_separately(self):
+        order = store.get_order(self.path, self.id)
+        cfg = {**self.cfg, 'MODE':'production', 'COMMERCE_ADMIN_INBOX':'admin@example.com'}
+        customer = email.render(order, 'order_confirmation', cfg, 1)
+        admin = email.render(order, 'admin_order_confirmation', cfg, 2)
+        self.assertEqual(customer['To'], 'fake@buyer.test')
+        self.assertEqual(admin['To'], 'admin@example.com')
+        self.assertNotIn('SANDBOX', str(customer))
+        self.assertNotIn('SANDBOX', str(admin))
+
+    def test_production_worker_requires_explicit_delivery_gate(self):
+        env = {**self.cfg, 'COMMERCE_SMTP_PORT':'587', 'COOKBOOK_PREORDER_MODE':'production', 'COMMERCE_ADMIN_INBOX':'admin@example.com'}
+        with patch.dict(os.environ, env, clear=True):
+            with self.assertRaises(ValueError): email.config()
+            with patch.dict(os.environ, {'COMMERCE_PRODUCTION_EMAIL_ENABLED':'1'}):
+                self.assertEqual(email.config()['MODE'], 'production')
+
+    def test_database_environment_must_match_worker(self):
+        with self.assertRaises(ValueError): email.migrate(self.path, 'production')
+        with sqlite3.connect(self.path) as db:
+            db.execute('CREATE TABLE deployment_identity (environment TEXT)')
+            db.execute("INSERT INTO deployment_identity VALUES ('production')")
+        with self.assertRaises(ValueError): email.migrate(self.path, 'sandbox')
+        email.migrate(self.path, 'production')
+
     def test_incomplete_sandbox_config_fails_closed(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError): email.config()
 

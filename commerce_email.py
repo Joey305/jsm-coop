@@ -1,4 +1,4 @@
-"""Sandbox-only SMTP delivery for the existing commerce notification outbox.
+"""SMTP delivery for the existing commerce notification outbox.
 
 A disconnect after SMTP DATA may mean the provider accepted the message. Such
 attempts require operator review, rather than an unsafe automatic resend.
@@ -19,13 +19,18 @@ from deploy.randy_jsmcoop.cookbook_inventory import connect
 
 
 def config():
+    mode = os.getenv('COOKBOOK_PREORDER_MODE', '').strip()
+    recipient_key = 'COMMERCE_SANDBOX_INBOX' if mode == 'sandbox' else 'COMMERCE_ADMIN_INBOX'
     keys = ('JSM_COMMERCE_DB_PATH', 'COMMERCE_SMTP_HOST', 'COMMERCE_SMTP_PORT',
             'COMMERCE_SMTP_USERNAME', 'COMMERCE_SMTP_PASSWORD', 'COMMERCE_MAIL_FROM',
-            'COMMERCE_MAIL_REPLY_TO', 'COMMERCE_SANDBOX_INBOX')
+            'COMMERCE_MAIL_REPLY_TO', recipient_key)
     values = {k: os.getenv(k, '').strip() for k in keys}
-    if os.getenv('COOKBOOK_PREORDER_MODE') != 'sandbox' or not all(values.values()):
-        raise ValueError('Sandbox email configuration is incomplete')
-    for key in ('COMMERCE_MAIL_FROM', 'COMMERCE_MAIL_REPLY_TO', 'COMMERCE_SANDBOX_INBOX'):
+    if mode not in ('sandbox', 'production') or not all(values.values()):
+        raise ValueError('Email configuration is incomplete')
+    if mode == 'production' and os.getenv('COMMERCE_PRODUCTION_EMAIL_ENABLED') != '1':
+        raise ValueError('Production email is disabled')
+    values['MODE'] = mode
+    for key in ('COMMERCE_MAIL_FROM', 'COMMERCE_MAIL_REPLY_TO', recipient_key):
         if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+', values[key]):
             raise ValueError('Invalid email address in configuration')
     values['COMMERCE_SMTP_PORT'] = int(values['COMMERCE_SMTP_PORT'])
@@ -47,17 +52,22 @@ def render(order, kind, cfg, notification_id):
     # Provider shipping fields and checkout address fields use different names.
     if isinstance(address.get('address'), dict): address = address['address']
     address_parts = [address.get(k, '') for k in ('address_line_1','address_line_2','admin_area_2','admin_area_1','postal_code','country_code')] if 'address_line_1' in address else [address.get(k, '') for k in ('line1','line2','city','state','postal_code','country')]
+    sandbox = cfg.get('MODE', 'sandbox') == 'sandbox'
     lines = [f"Hello {order['name']},", title + '.', f"Order reference: {order['id']}"] + items
     if order.get('capture_id'):
-        lines += [f"Merchandise: {money(order['subtotal_cents'])}", f"Shipping: {money(order['shipping_cents'])}", f"Sales tax: {money(order['tax_cents'])}", f"Total paid: {money(order['total_cents'])}", 'Payment: verified and captured (sandbox).']
+        lines += [f"Merchandise: {money(order['subtotal_cents'])}", f"Shipping: {money(order['shipping_cents'])}", f"Sales tax: {money(order['tax_cents'])}", f"Total paid: {money(order['total_cents'])}", 'Payment: verified and captured' + (' (sandbox).' if sandbox else '.')]
     lines += ['Shipping address: ' + ', '.join(str(x) for x in address_parts if x)]
     if kind == 'shipment_confirmation': lines += ['Tracking: ' + (order.get('tracking_number') or 'Not provided')]
     if kind == 'shipping_delay': lines += [order['notification_message']]
-    lines += [f"Questions? Contact {cfg['COMMERCE_MAIL_REPLY_TO']}", 'SANDBOX TEST — no real payment or fulfillment.']
+    lines += [f"Questions? Contact {cfg['COMMERCE_MAIL_REPLY_TO']}"]
+    if sandbox: lines.append('SANDBOX TEST — no real payment or fulfillment.')
     msg = EmailMessage()
-    msg['Subject'] = '[SANDBOX TEST] ' + title
+    msg['Subject'] = ('[SANDBOX TEST] ' if sandbox else '') + title
     msg['From'] = formataddr(('JSM Cooperative', cfg['COMMERCE_MAIL_FROM']))
-    msg['To'] = cfg['COMMERCE_SANDBOX_INBOX']
+    recipient = cfg['COMMERCE_SANDBOX_INBOX'] if sandbox else (cfg['COMMERCE_ADMIN_INBOX'] if kind == 'admin_order_confirmation' else order['email'])
+    if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+', recipient):
+        raise ValueError('Invalid notification recipient')
+    msg['To'] = recipient
     msg['Reply-To'] = cfg['COMMERCE_MAIL_REPLY_TO']
     msg['Message-ID'] = f"<commerce-{notification_id}@jsmcoop.com>"
     msg.set_content('\n'.join(lines))
@@ -66,7 +76,15 @@ def render(order, kind, cfg, notification_id):
     return msg
 
 
-def migrate(path):
+def migrate(path, mode='sandbox'):
+    if not os.path.isfile(path):
+        raise ValueError('Notification database does not exist')
+    with closing(connect(path)) as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_identity'").fetchone()
+        marker = db.execute('SELECT environment FROM deployment_identity').fetchone() if exists else None
+        is_production = bool(marker and marker['environment'] == 'production')
+        if (mode == 'production') != is_production:
+            raise ValueError('Notification database does not match the deployment environment')
     store.initialize(path)
     with closing(connect(path)) as db:
         cols = {r['name'] for r in db.execute('PRAGMA table_info(notifications)')}
@@ -119,7 +137,7 @@ def process_one(cfg):
 
 def main():
     cfg = config()
-    migrate(cfg['JSM_COMMERCE_DB_PATH'])
+    migrate(cfg['JSM_COMMERCE_DB_PATH'], cfg['MODE'])
     while True:
         if not process_one(cfg): time.sleep(15)
 

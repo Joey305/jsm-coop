@@ -20,6 +20,8 @@ def initialize(base):
     try:
         preorder_store.initialize(str(database))
         with closing(connect(str(database))) as db:
+            db.execute("CREATE TABLE deployment_identity (environment TEXT PRIMARY KEY CHECK(environment='production'))")
+            db.execute("INSERT INTO deployment_identity VALUES ('production')")
             db.execute("UPDATE products SET name=? WHERE id='cookbook'", ('MemoVela Cookbooks: Diabetic Diets — 2027 Edition',))
             db.execute("UPDATE commerce_settings SET value=8000 WHERE key='free_shipping_threshold_cents'")
             db.execute("UPDATE commerce_settings SET value=795 WHERE key='shipping_cents'")
