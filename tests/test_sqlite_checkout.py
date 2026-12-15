@@ -343,6 +343,28 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(new['shipping_cents'],999)
         self.assertIn(b'100.00',self.client.get('/shop/').data)
 
+    def test_fulfillment_export_and_tracking_keep_snapshot(self):
+        import csv, io
+        self.assertEqual(self.client.get('/admin/commerce/fulfillment.csv').status_code, 302)
+        csrf = self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token':csrf})
+        order = store.orders(self.path)[0]
+        store.set_limits(self.path, 100, 25, 100, 25)
+        store.mark_shipped(self.path, order['id'], 'TRACK123', 'Test carrier')
+        with patch.dict(os.environ, {'ADMIN_PASSWORD':'sandbox-password'}):
+            with self.client.session_transaction() as session: session['admin_logged_in']=True
+            response = self.client.get('/admin/commerce/fulfillment.csv')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        rows = list(csv.DictReader(io.StringIO(response.get_data(as_text=True))))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['address_line_1'], '1 Test St')
+        self.assertEqual(rows[0]['city'], 'Miami')
+        self.assertEqual(rows[0]['postal_code'], '33032')
+        self.assertEqual(rows[0]['carrier'], 'Test carrier')
+        self.assertEqual(rows[0]['tracking_number'], 'TRACK123')
+        self.assertEqual(store.get_order(self.path, order['id'])['status'], 'shipped')
+
     def test_order_export_includes_more_than_500_and_filters_dates(self):
         import sqlite3
         with sqlite3.connect(self.path) as db:

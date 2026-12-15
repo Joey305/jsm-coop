@@ -43,6 +43,9 @@ def initialize(path):
           sku TEXT PRIMARY KEY REFERENCES variants(sku), on_hand INTEGER NOT NULL DEFAULT 0 CHECK(on_hand >= 0));
         INSERT OR IGNORE INTO physical_stock(sku) SELECT sku FROM variants;
         ''')
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(fulfillment)')}
+        if 'carrier' not in columns:
+            db.execute("ALTER TABLE fulfillment ADD COLUMN carrier TEXT NOT NULL DEFAULT ''")
 
 
 def totals(paperback, hardcover, country, us_shipping, ca_shipping=None, ca_additional=0):
@@ -74,7 +77,7 @@ def get_order(path, order_id):
     expire_pending(path)
     with closing(connect(path)) as db:
         row = db.execute('''SELECT o.*, c.name, c.email, c.address_json, p.paypal_order_id, p.capture_id,
-          p.approved_shipping, p.buyer, f.shipped_at, f.tracking_number FROM orders o
+          p.approved_shipping, p.buyer, f.shipped_at, f.tracking_number, f.carrier FROM orders o
           JOIN customers c ON c.id=o.customer_id LEFT JOIN payments p ON p.order_id=o.id
           LEFT JOIN fulfillment f ON f.order_id=o.id WHERE o.id=?''', (str(order_id),)).fetchone()
         if row is None: return None
@@ -158,9 +161,10 @@ def orders(path):
     return [get_order(path, order_id) for order_id in ids]
 
 
-def mark_shipped(path, order_id, tracking):
+def mark_shipped(path, order_id, tracking, carrier=''):
     tracking = tracking.strip()
-    if len(tracking) > 100: raise ValueError('Tracking too long')
+    carrier = carrier.strip()
+    if len(tracking) > 100 or len(carrier) > 100: raise ValueError('Carrier or tracking too long')
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
@@ -170,7 +174,7 @@ def mark_shipped(path, order_id, tracking):
             for item in db.execute('SELECT sku,quantity FROM order_items WHERE order_id=?',(str(order_id),)).fetchall():
                 result = db.execute('UPDATE physical_stock SET on_hand=on_hand-? WHERE sku=? AND on_hand>=?', (item['quantity'],item['sku'],item['quantity']))
                 if result.rowcount != 1: raise InventoryError('Insufficient physical stock')
-            db.execute('INSERT INTO fulfillment VALUES (?,?,?)',(str(order_id),datetime.now(timezone.utc).isoformat(),tracking))
+            db.execute('INSERT INTO fulfillment(order_id,shipped_at,tracking_number,carrier) VALUES (?,?,?,?)',(str(order_id),datetime.now(timezone.utc).isoformat(),tracking,carrier))
             db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'shipment_confirmation',?)",(str(order_id),datetime.now(timezone.utc).isoformat()))
             db.commit()
         except BaseException:

@@ -57,7 +57,8 @@ def render(order, kind, cfg, notification_id):
     if order.get('capture_id'):
         lines += [f"Merchandise: {money(order['subtotal_cents'])}", f"Shipping: {money(order['shipping_cents'])}", f"Sales tax: {money(order['tax_cents'])}", f"Total paid: {money(order['total_cents'])}", 'Payment: verified and captured' + (' (sandbox).' if sandbox else '.')]
     lines += ['Shipping address: ' + ', '.join(str(x) for x in address_parts if x)]
-    if kind == 'shipment_confirmation': lines += ['Tracking: ' + (order.get('tracking_number') or 'Not provided')]
+    if kind == 'shipment_confirmation':
+        lines += ['Carrier: ' + (order.get('carrier') or 'Not provided'), 'Tracking: ' + (order.get('tracking_number') or 'Not provided')]
     if kind == 'shipping_delay': lines += [order['notification_message']]
     lines += [f"Questions? Contact {cfg['COMMERCE_MAIL_REPLY_TO']}"]
     if sandbox: lines.append('SANDBOX TEST — no real payment or fulfillment.')

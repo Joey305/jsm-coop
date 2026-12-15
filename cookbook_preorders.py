@@ -550,7 +550,7 @@ def admin():
                     if not changed: raise ValueError('Notification cannot be retried')
                 flash('Notification queued for retry.','success')
             elif request.form.get('action')=='ship':
-                store.mark_shipped(cfg['database'],request.form['order_id'],request.form.get('tracking',''))
+                store.mark_shipped(cfg['database'],request.form['order_id'],request.form.get('tracking',''),request.form.get('carrier',''))
                 flash('Order marked shipped; confirmation queued.','success')
             else: abort(400)
         except (ValueError, KeyError, requests.RequestException, store.InventoryError, sqlite3.Error):
@@ -614,6 +614,36 @@ def export_orders():
             writer.writerow([safe(order['id']),order['created_at'],safe(order['display_status']),order['subtotal_cents'],order['shipping_cents'],order['tax_cents'],order['total_cents'],safe(quote.get('jurisdiction','')),safe(order['capture_id'])])
             yield buffer.getvalue(); buffer.seek(0); buffer.truncate(0)
     return Response(stream_with_context(output()),mimetype='text/csv',headers={'Content-Disposition':'attachment; filename="sandbox-orders.csv"'})
+
+
+@bp.get('/admin/commerce/fulfillment.csv')
+@admin_access
+def export_fulfillment():
+    cfg = settings()
+    if not cfg['database']: abort(503)
+    def safe(value):
+        value = str(value or '')
+        return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
+    with store.closing(store.connect(cfg['database'])) as db:
+        ids = [row['id'] for row in db.execute("SELECT id FROM orders WHERE status='paid' ORDER BY created_at,id")]
+    output = io.StringIO(newline='')
+    writer = csv.writer(output)
+    writer.writerow(['order_id', 'status', 'name', 'address_line_1', 'address_line_2', 'city', 'state', 'postal_code', 'country', 'email', 'sku', 'product', 'edition', 'quantity', 'shipping_window', 'shipped_at', 'carrier', 'tracking_number'])
+    for order_id in ids:
+        order = store.get_order(cfg['database'], order_id)
+        approved = order.get('approved_shipping') or {}
+        address = approved.get('address') or {}
+        fallback = order['address']
+        fields = [order_id, order['status'], approved.get('name') or order['name'],
+                  address.get('address_line_1') or fallback.get('line1'),
+                  address.get('address_line_2') or fallback.get('line2'),
+                  address.get('admin_area_2') or fallback.get('city'),
+                  address.get('admin_area_1') or fallback.get('state'),
+                  address.get('postal_code') or fallback.get('postal_code'),
+                  address.get('country_code') or fallback.get('country'), order['email']]
+        for item in order['items']:
+            writer.writerow([safe(v) for v in fields + [item['sku'], item['product_name'], item['variant_name'], item['quantity'], item['fulfillment_commitment'], order.get('shipped_at'), order.get('carrier'), order.get('tracking_number')]])
+    return Response(output.getvalue(), mimetype='text/csv', headers={'Content-Disposition':'attachment; filename="fulfillment.csv"', 'Cache-Control':'no-store'})
 
 
 @bp.route('/admin/commerce/shipping/', methods=['GET','POST'])
