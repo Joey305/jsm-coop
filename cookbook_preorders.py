@@ -240,7 +240,10 @@ def submit_cart(cfg, items):
         store.save_tax_quote(cfg['database'], order['id'], quote)
     except (sandbox_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])
-        flash('We could not calculate a reliable sandbox tax quote for this address. Please check the address or contact us for help.', 'error')
+        if state == 'FL':
+            flash('We could not calculate a reliable sandbox tax quote for this address. Enter the complete street address, including its direction and street type (such as Court or Avenue), and check the city and ZIP. Contact us if it still does not match.', 'error')
+        else:
+            flash('We could not calculate a reliable sandbox tax quote for this address. Please check the address or contact us for help.', 'error')
         return redirect(url_for('cookbook_preorders.preorder' if request.endpoint == 'cookbook_preorders.preorder' else 'cookbook_preorders.shop'))
     session['cookbook_order_id'] = order['id']
     return redirect(url_for('cookbook_preorders.quote_review'), 303)

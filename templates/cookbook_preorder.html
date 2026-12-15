@@ -13,7 +13,7 @@
 <fieldset class="po-section"><legend>2. Contact and shipping</legend><p>We ship to addresses in the United States.</p><div class="po-fields">
 <label>Full name <input name="name" required maxlength="200" autocomplete="name"></label>
 <label>Email address <input name="email" type="email" required maxlength="200" autocomplete="email"></label>
-<label>Street address <input name="line1" required maxlength="200" autocomplete="address-line1"></label>
+<label>Street address (include street type, such as Court or Avenue) <input name="line1" required maxlength="200" autocomplete="address-line1"></label>
 <label>Apartment or suite <span class="po-optional">(optional)</span><input name="line2" maxlength="200" autocomplete="address-line2"></label>
 <div class="po-address-row"><label>City <input name="city" required maxlength="200" autocomplete="address-level2"></label>
 <label>State <select name="state" required autocomplete="address-level1"><option value="">Select a state</option>{% for code, name in states %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select></label>
