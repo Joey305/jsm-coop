@@ -242,7 +242,7 @@ def submit_cart(cfg, items):
     customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':state, 'postal_code':request.form.get('postal_code',''), 'country':country}}
     order=store.create_cart_reservation(cfg['database'],items,customer)
     try:
-        quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''))
+        quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''), preorder_rate_year=2027)
         store.save_tax_quote(cfg['database'], order['id'], quote)
     except (sandbox_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])

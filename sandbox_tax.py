@@ -14,7 +14,7 @@ class TaxUnavailable(ValueError):
     pass
 
 
-def quote(address, subtotal, shipping, *, reference_path=None, reference_path_2026=None, now=None):
+def quote(address, subtotal, shipping, *, reference_path=None, reference_path_2026=None, now=None, preorder_rate_year=None):
     """Sandbox estimate: out-of-state nexus policy is not monitored."""
     if any(type(v) is not int or v < 0 for v in (subtotal,shipping)) or subtotal + shipping > 500000:
         raise TaxUnavailable('This order requires manual tax review.')
@@ -27,17 +27,20 @@ def quote(address, subtotal, shipping, *, reference_path=None, reference_path_20
     year=effective_date.year
     if year not in SOURCES:
         raise TaxUnavailable('A current sandbox tax table is not available.')
+    rate_year = year if preorder_rate_year is None else preorder_rate_year
+    if rate_year not in SOURCES:
+        raise TaxUnavailable('The requested sandbox tax table is unavailable.')
     try:
         selected_path = reference_path_2026 if year == 2026 and reference_path_2026 else reference_path
         if not selected_path: raise AddressError('Reference database not configured')
         found=lookup_reference(selected_path,address,effective_date)
         names={''.join(c for c in name.upper() if c.isalnum()):name for name in RATES_2027}
         county=names[''.join(c for c in found['county'].upper() if c.isalnum())]
-        rate=(RATES_2026 if year == 2026 else RATES_2027)[county]
+        rate=(RATES_2026 if rate_year == 2026 else RATES_2027)[county]
     except (AddressError, KeyError, TypeError) as exc:
         raise TaxUnavailable('We could not resolve that Florida address for this test.') from exc
     # The applicable year for a preorder crossing the rate change is not yet verified.
     if year == 2026 and RATES_2026[county] != RATES_2027[county]:
         raise TaxUnavailable('This address requires review of the preorder tax timing.')
     tax=int((Decimal(subtotal+shipping)*Decimal(600+rate)/Decimal(10000)).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
-    return {'tax_cents':tax,'jurisdiction':county+', FL','county_id':found['county_id'],'basis':'DOR master address exact match; mandatory shipping taxable','source':SOURCES[year],'version':str(year),'address_source':found['source'],'address_dataset_sha256':found['dataset_sha256'],'address_dataset_effective':found['dataset_effective'],'address_dataset_authenticity':found['dataset_authenticity']}
+    return {'tax_cents':tax,'jurisdiction':county+', FL','county_id':found['county_id'],'basis':'DOR master address exact match; mandatory shipping taxable','source':SOURCES[rate_year],'version':str(year),'rate_year':str(rate_year),'address_source':found['source'],'address_dataset_sha256':found['dataset_sha256'],'address_dataset_effective':found['dataset_effective'],'address_dataset_authenticity':found['dataset_authenticity']}
