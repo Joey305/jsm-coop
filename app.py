@@ -134,6 +134,10 @@ app.config["GOOGLE_SEARCH_CONSOLE_CREDENTIALS_JSON"] = os.getenv("GOOGLE_SEARCH_
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.getenv("SESSION_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"}
+if app.config.get("COOKBOOK_PREORDER_MODE") == "production":
+    is_commerce_admin = os.getenv("COMMERCE_ADMIN_PROCESS") == "1"
+    app.config["SESSION_COOKIE_NAME"] = "jsm_commerce_admin" if is_commerce_admin else "jsm_commerce_production"
+    app.config["SESSION_COOKIE_PATH"] = "/" if is_commerce_admin else "/cookbook-order/"
 
 app.config["BLOG_IMAGE_URL_PREFIX"] = "images/blog"
 app.config["BLOG_VIDEO_URL_PREFIX"] = "videos/blog"
