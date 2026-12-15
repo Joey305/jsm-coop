@@ -383,6 +383,18 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(rows[0]['tracking_number'], 'TRACK123')
         self.assertEqual(store.get_order(self.path, order['id'])['status'], 'shipped')
 
+    def test_state_sales_admin_requires_auth_and_csrf(self):
+        self.assertEqual(self.client.get('/admin/commerce/state-sales/').status_code, 302)
+        with patch.dict(os.environ, {'ADMIN_PASSWORD':'sandbox-password'}):
+            with self.client.session_transaction() as session:
+                session['admin_logged_in']=True; session['admin_csrf_token']='admin-token'
+            form = {'source':'signed_book','reference':'external-1','state':'FL','merchandise_cents':'1500','transaction_count':'1','sale_date':'2026-01-01'}
+            self.assertEqual(self.client.post('/admin/commerce/state-sales/',data=form).status_code, 400)
+            self.assertEqual(self.client.post('/admin/commerce/state-sales/',data={**form,'csrf_token':'admin-token'}).status_code, 302)
+            page = self.client.get('/admin/commerce/state-sales/')
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b'15.00',page.data)
+
     def test_order_export_includes_more_than_500_and_filters_dates(self):
         import sqlite3
         with sqlite3.connect(self.path) as db:

@@ -129,13 +129,18 @@ def inventory(path):
     expire_pending(path)
     with closing(connect(path)) as db:
         result = {}
-        for sku in SKUS:
+        marker_exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_identity'").fetchone()
+        is_production = bool(marker_exists and db.execute("SELECT 1 FROM deployment_identity WHERE environment='production'").fetchone())
+        external = db.execute('SELECT COALESCE(SUM(paperback_units),0),COALESCE(SUM(hardcover_units),0) FROM external_sales WHERE cookbook_campaign=1').fetchone() if is_production else (0,0)
+        for index, sku in enumerate(SKUS):
             row = db.execute('''SELECT v.capacity, COALESCE(s.on_hand,0) AS on_hand,
               COALESCE((SELECT SUM(i.quantity) FROM order_items i JOIN orders o ON o.id=i.order_id
               WHERE i.sku=v.sku AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')),0) AS used
               FROM variants v LEFT JOIN physical_stock s ON s.sku=v.sku WHERE v.sku=?''', (sku,)).fetchone()
             if not row: raise RuntimeError('Inventory not initialized')
-            result[sku] = {'limit':row['capacity'], 'reserved':row['used'], 'remaining':max(0,row['capacity']-row['used']), 'on_hand':row['on_hand']}
+            limit = min(row['capacity'], (100,25)[index]) if is_production else row['capacity']
+            used = row['used'] + external[index]
+            result[sku] = {'limit':limit, 'reserved':used, 'remaining':max(0,limit-used), 'on_hand':row['on_hand']}
         return result
 
 
@@ -149,9 +154,13 @@ def set_limits(path, paperback, hardcover, paperback_on_hand, hardcover_on_hand)
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            for sku, limit, stock in zip(SKUS, (paperback,hardcover), (paperback_on_hand,hardcover_on_hand)):
-                used = db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')", (sku,)).fetchone()[0]
+            marker_exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_identity'").fetchone()
+            is_production = bool(marker_exists and db.execute("SELECT 1 FROM deployment_identity WHERE environment='production'").fetchone())
+            external = db.execute('SELECT COALESCE(SUM(paperback_units),0),COALESCE(SUM(hardcover_units),0) FROM external_sales WHERE cookbook_campaign=1').fetchone() if is_production else (0,0)
+            for index, (sku, limit, stock) in enumerate(zip(SKUS, (paperback,hardcover), (paperback_on_hand,hardcover_on_hand))):
+                used = db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')", (sku,)).fetchone()[0] + external[index]
                 if limit < used: raise InventoryError('Limit below allocated inventory')
+                if is_production and limit > (100,25)[index]: raise InventoryError('Limit exceeds approved campaign allocation')
                 db.execute('UPDATE variants SET capacity=? WHERE sku=?', (limit,sku))
                 db.execute('INSERT INTO physical_stock(sku,on_hand) VALUES (?,?) ON CONFLICT(sku) DO UPDATE SET on_hand=excluded.on_hand', (sku,stock))
             db.commit()
@@ -511,3 +520,63 @@ def report_rows(path, *, start=None, end=None, status=None, sku=None, jurisdicti
     query+=' ORDER BY o.created_at DESC,o.id DESC'
     with closing(connect(path)) as db:
         for row in db.execute(query,values): yield dict(row)
+
+
+US_STATES = set('AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split())
+
+
+def record_external_sale(path, source, external_ref, state, merchandise_cents, transaction_count, sale_date, cookbook_campaign=False, paperback_units=0, hardcover_units=0):
+    state = state.strip().upper()
+    source = source.strip()
+    external_ref = external_ref.strip()
+    parsed_date = date.fromisoformat(sale_date)
+    if (state not in US_STATES or source not in ('signed_book','other_direct','cookbook_external')
+            or not external_ref or len(external_ref) > 100
+            or type(merchandise_cents) is not int or not 0 <= merchandise_cents <= 1000000000
+            or type(transaction_count) is not int or not 1 <= transaction_count <= 1000000
+            or parsed_date > date.today() or type(cookbook_campaign) is not bool
+            or cookbook_campaign != (source == 'cookbook_external')
+            or type(paperback_units) is not int or type(hardcover_units) is not int
+            or not 0 <= paperback_units <= 100 or not 0 <= hardcover_units <= 25
+            or (cookbook_campaign and not paperback_units + hardcover_units)
+            or (not cookbook_campaign and (paperback_units or hardcover_units))):
+        raise ValueError('Invalid external sales record')
+    with closing(connect(path)) as db:
+        db.execute('INSERT INTO external_sales(source,external_ref,state,merchandise_cents,transaction_count,cookbook_campaign,paperback_units,hardcover_units,sale_date,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+                   (source,external_ref,state,merchandise_cents,transaction_count,int(cookbook_campaign),paperback_units,hardcover_units,parsed_date.isoformat(),datetime.now(timezone.utc).isoformat()))
+
+
+def state_sales_report(path):
+    with closing(connect(path)) as db:
+        rows = db.execute("""SELECT state,SUM(merchandise_cents) merchandise_cents,SUM(transactions) transactions FROM (
+            SELECT upper(json_extract(c.address_json,'$.state')) state,o.subtotal_cents merchandise_cents,1 transactions
+            FROM orders o JOIN customers c ON c.id=o.customer_id
+            WHERE o.status IN ('paid','refunded','capture_in_progress','payment_uncertain')
+            UNION ALL
+            SELECT state,merchandise_cents,transaction_count FROM external_sales
+        ) GROUP BY state ORDER BY state""").fetchall()
+        return [dict(row) for row in rows]
+
+
+def record_jurisdiction_review(path, state, policy, evidence):
+    state = state.strip().upper()
+    evidence = evidence.strip()
+    if (state not in US_STATES or policy not in ('hold','collect_florida','no_collection')
+            or (policy == 'collect_florida' and state != 'FL')
+            or (policy == 'no_collection' and state == 'FL')
+            or not evidence or len(evidence) > 2000):
+        raise ValueError('Invalid jurisdiction review')
+    now = datetime.now(timezone.utc).isoformat()
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            db.execute('INSERT INTO jurisdiction_review_history(state,policy,evidence,reviewed_at) VALUES (?,?,?,?)', (state,policy,evidence,now))
+            db.execute('INSERT INTO jurisdiction_reviews(state,policy,evidence,reviewed_at) VALUES (?,?,?,?) ON CONFLICT(state) DO UPDATE SET policy=excluded.policy,evidence=excluded.evidence,reviewed_at=excluded.reviewed_at', (state,policy,evidence,now))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
+
+def jurisdiction_reviews(path):
+    with closing(connect(path)) as db:
+        return [dict(row) for row in db.execute('SELECT * FROM jurisdiction_reviews ORDER BY state')]

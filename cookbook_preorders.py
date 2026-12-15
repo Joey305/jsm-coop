@@ -673,6 +673,31 @@ def export_fulfillment():
     return Response(output.getvalue(), mimetype='text/csv', headers={'Content-Disposition':'attachment; filename="fulfillment.csv"', 'Cache-Control':'no-store'})
 
 
+@bp.route('/admin/commerce/state-sales/', methods=['GET','POST'])
+@admin_access
+def state_sales():
+    cfg = settings()
+    if not cfg['database']: abort(503)
+    if request.method == 'POST':
+        expected=session.get('admin_csrf_token',''); submitted=request.form.get('csrf_token','')
+        if not expected or not secrets.compare_digest(expected,submitted): abort(400)
+        try:
+            if request.form.get('action') == 'review':
+                store.record_jurisdiction_review(cfg['database'], request.form.get('state',''), request.form.get('policy',''), request.form.get('evidence',''))
+                flash('Jurisdiction review recorded. Production checkout remains disabled until release.', 'success')
+                return redirect(url_for('cookbook_preorders.state_sales'))
+            source = request.form.get('source','')
+            store.record_external_sale(cfg['database'], source, request.form.get('reference',''),
+                request.form.get('state',''), int(request.form.get('merchandise_cents','')),
+                int(request.form.get('transaction_count','')), request.form.get('sale_date',''),
+                cookbook_campaign=(source == 'cookbook_external'), paperback_units=int(request.form.get('paperback_units','0') or '0'), hardcover_units=int(request.form.get('hardcover_units','0') or '0'))
+            flash('External sales recorded. Entries are retained even after refunds.', 'success')
+        except (ValueError, sqlite3.Error):
+            flash('External sales could not be recorded. Check the reference, date and amounts.', 'error')
+        return redirect(url_for('cookbook_preorders.state_sales'))
+    return render_template('admin/commerce_state_sales.html', rows=store.state_sales_report(cfg['database']), reviews=store.jurisdiction_reviews(cfg['database']), states=US_STATES, money=money)
+
+
 @bp.route('/admin/commerce/shipping/', methods=['GET','POST'])
 @admin_access
 def manage_shipping():

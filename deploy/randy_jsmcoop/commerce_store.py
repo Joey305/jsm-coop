@@ -45,6 +45,27 @@ def initialize(path):
         CREATE TABLE IF NOT EXISTS commerce_settings (
             key TEXT PRIMARY KEY, value INTEGER NOT NULL CHECK(value >= 0));
         INSERT OR IGNORE INTO commerce_settings VALUES ('shipping_cents',795),('free_shipping_threshold_cents',8000);
+        CREATE TABLE IF NOT EXISTS jurisdiction_reviews (
+            state TEXT PRIMARY KEY, policy TEXT NOT NULL CHECK(policy IN ('hold','collect_florida','no_collection')),
+            evidence TEXT NOT NULL, reviewed_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS jurisdiction_review_history (
+            id INTEGER PRIMARY KEY, state TEXT NOT NULL, policy TEXT NOT NULL, evidence TEXT NOT NULL, reviewed_at TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS jurisdiction_history_no_update BEFORE UPDATE ON jurisdiction_review_history
+            BEGIN SELECT RAISE(ABORT, 'Jurisdiction history is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS jurisdiction_history_no_delete BEFORE DELETE ON jurisdiction_review_history
+            BEGIN SELECT RAISE(ABORT, 'Jurisdiction history is append-only'); END;
+        CREATE TABLE IF NOT EXISTS external_sales (
+            id INTEGER PRIMARY KEY, source TEXT NOT NULL, external_ref TEXT NOT NULL,
+            state TEXT NOT NULL, merchandise_cents INTEGER NOT NULL CHECK(merchandise_cents >= 0),
+            transaction_count INTEGER NOT NULL CHECK(transaction_count > 0),
+            cookbook_campaign INTEGER NOT NULL DEFAULT 0 CHECK(cookbook_campaign IN (0,1)),
+            paperback_units INTEGER NOT NULL DEFAULT 0 CHECK(paperback_units >= 0),
+            hardcover_units INTEGER NOT NULL DEFAULT 0 CHECK(hardcover_units >= 0),
+            sale_date TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(source,external_ref));
+        CREATE TRIGGER IF NOT EXISTS external_sales_no_update BEFORE UPDATE ON external_sales
+            BEGIN SELECT RAISE(ABORT, 'External sales records are append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS external_sales_no_delete BEFORE DELETE ON external_sales
+            BEGIN SELECT RAISE(ABORT, 'External sales records are append-only'); END;
         CREATE TABLE IF NOT EXISTS reservation_requests (
             request_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, response_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS physical_stock (
@@ -93,6 +114,15 @@ def reserve(path, items, customer, now=None, *, idempotency_key=None):
                     result=json.loads(prior['response_json'])
                     db.commit()
                     return result
+            marker_exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_identity'").fetchone()
+            is_production = bool(marker_exists and db.execute("SELECT 1 FROM deployment_identity WHERE environment='production'").fetchone())
+            if is_production:
+                state = address['state'].strip().upper()
+                review = db.execute('SELECT policy FROM jurisdiction_reviews WHERE state=?', (state,)).fetchone()
+                required = 'collect_florida' if state == 'FL' else 'no_collection'
+                if not review or review['policy'] != required:
+                    raise Conflict('Checkout is not available for this destination yet. Please contact us for updates.')
+            external_allocations = db.execute('SELECT COALESCE(SUM(paperback_units),0),COALESCE(SUM(hardcover_units),0) FROM external_sales WHERE cookbook_campaign=1').fetchone() if is_production else (0,0)
             # Only untouched pending orders may expire. Uncertain captures always retain inventory.
             db.execute("UPDATE orders SET status='cancelled' WHERE status='pending' AND expires_at <= ?", (created,))
             rows = []
@@ -103,6 +133,8 @@ def reserve(path, items, customer, now=None, *, idempotency_key=None):
                     raise ValueError('Unknown or unavailable product')
                 used = db.execute('''SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id
                     WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')''', (sku,)).fetchone()[0]
+                if is_production and sku in ('paperback','hardcover'):
+                    used += external_allocations[0 if sku == 'paperback' else 1]
                 if quantity > row['capacity'] - used:
                     raise Conflict('Insufficient inventory')
                 if row['purchase_type'] == 'retail':
@@ -112,6 +144,19 @@ def reserve(path, items, customer, now=None, *, idempotency_key=None):
                         raise Conflict('Insufficient physical inventory')
                 rows.append((row, quantity))
             subtotal = sum(row['price_cents'] * q for row, q in rows)
+            if is_production:
+                existing = db.execute("""SELECT COALESCE(SUM(i.unit_cents*i.quantity),0)
+                    FROM order_items i JOIN orders o ON o.id=i.order_id JOIN variants v ON v.sku=i.sku
+                    WHERE v.product_id='cookbook' AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')""").fetchone()[0]
+                external = db.execute('SELECT COALESCE(SUM(merchandise_cents),0) FROM external_sales WHERE cookbook_campaign=1').fetchone()[0]
+                candidate = sum(row['price_cents'] * q for row, q in rows if row['product_id'] == 'cookbook')
+                if existing + external + candidate > 442375:
+                    raise Conflict('Cookbook campaign limit reached; please contact us.')
+                external_units = external_allocations
+                for index, sku, limit in ((0,'paperback',100),(1,'hardcover',25)):
+                    booked = db.execute("SELECT COALESCE(SUM(i.quantity),0) FROM order_items i JOIN orders o ON o.id=i.order_id WHERE i.sku=? AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','refunded')", (sku,)).fetchone()[0]
+                    if booked + external_units[index] + items.get(sku,0) > limit:
+                        raise Conflict('Cookbook edition allocation reached; please contact us.')
             settings={r['key']:r['value'] for r in db.execute('SELECT key,value FROM commerce_settings')}
             shipping = 0 if subtotal >= settings['free_shipping_threshold_cents'] else settings['shipping_cents']
             db.execute('INSERT INTO customers VALUES (?,?,?,?)', (customer_id, customer['email'].strip(), customer['name'].strip(), json.dumps(address)))
