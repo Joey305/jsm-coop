@@ -22,3 +22,28 @@ def proxy(path):
     omitted = {'content-encoding', 'content-length', 'transfer-encoding', 'connection'}
     return Response(upstream.content, upstream.status_code,
                     [(k, v) for k, v in upstream.headers.items() if k.lower() not in omitted])
+
+
+@commerce_proxy.route('/cookbook-order/', defaults={'path': ''}, methods=['GET', 'POST'])
+@commerce_proxy.route('/cookbook-order/<path:path>', methods=['GET', 'POST'])
+def production_proxy(path):
+    """Narrow production mount; the staged backend remains fail-closed."""
+    checkout = 'books/diabetic-diets-2027/preorder'
+    allowed = (path == checkout or path.startswith(checkout + '/') or
+               path.startswith('static/') or
+               (path == 'paypal/cookbooks/webhook/' and request.method == 'POST'))
+    if not allowed:
+        return Response('Not found', status=404, content_type='text/plain')
+    excluded = {'host', 'content-length', 'connection', 'transfer-encoding',
+                'x-forwarded-prefix', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-for'}
+    headers = {k: v for k, v in request.headers if k.lower() not in excluded}
+    headers['X-Forwarded-Prefix'] = '/cookbook-order'
+    try:
+        upstream = requests.request(request.method, 'http://127.0.0.1:8801/' + path,
+                                    params=request.args, data=request.get_data(), headers=headers,
+                                    allow_redirects=False, timeout=60)
+    except requests.RequestException:
+        return Response('Checkout temporarily unavailable', status=503, content_type='text/plain')
+    omitted = {'content-encoding', 'content-length', 'transfer-encoding', 'connection'}
+    return Response(upstream.content, upstream.status_code,
+                    [(k, v) for k, v in upstream.headers.items() if k.lower() not in omitted])
