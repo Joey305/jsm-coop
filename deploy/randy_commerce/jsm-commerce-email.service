@@ -1,0 +1,17 @@
+[Unit]
+Description=JSM sandbox commerce email outbox
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/jsm-commerce-sandbox/app
+EnvironmentFile=%h/jsm-commerce-sandbox/config/sandbox.env
+EnvironmentFile=%h/jsm-commerce-sandbox/config/email.env
+ExecStart=%h/jsm-commerce-sandbox/venv/bin/python -u commerce_email.py
+Restart=always
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

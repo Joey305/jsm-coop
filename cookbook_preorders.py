@@ -522,15 +522,25 @@ def admin():
                     store.uncertain_refund(cfg['database'], order_id)
                     raise ValueError('Refund requires reconciliation')
                 flash('Sandbox refund recorded. Inventory remains allocated for review.', 'success')
+            elif request.form.get('action')=='shipping_delay':
+                store.queue_shipping_delay(cfg['database'], request.form['order_id'], request.form.get('message', ''))
+                flash('Shipping update queued.', 'success')
+            elif request.form.get('action')=='retry_notification':
+                with store.closing(store.connect(cfg['database'])) as db:
+                    changed = db.execute("UPDATE notifications SET status='pending' WHERE id=? AND status IN ('retry','uncertain')", (int(request.form['notification_id']),)).rowcount
+                    if not changed: raise ValueError('Notification cannot be retried')
+                flash('Notification queued for retry.','success')
             elif request.form.get('action')=='ship':
                 store.mark_shipped(cfg['database'],request.form['order_id'],request.form.get('tracking',''))
-                flash('Order marked shipped. Send the customer their tracking information separately.','success')
+                flash('Order marked shipped; confirmation queued.','success')
             else: abort(400)
         except (ValueError, KeyError, requests.RequestException, store.InventoryError, sqlite3.Error):
             flash('The change could not be saved. Check limits, physical stock, and order status.','error')
         return redirect(url_for('cookbook_preorders.admin'))
     try:
-        return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),money=money)
+        with store.closing(store.connect(cfg['database'])) as db:
+            notifications = [dict(row) for row in db.execute("SELECT id,order_id,kind,status,attempts FROM notifications WHERE status != 'sent' ORDER BY id DESC LIMIT 500")]
+        return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),notifications=notifications,money=money)
     except (sqlite3.Error,RuntimeError):
         current_app.logger.exception('Cookbook preorder admin unavailable')
         return render_template('cookbook_preorder_unavailable.html'),503

@@ -1,0 +1,54 @@
+import os
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import commerce_email as email
+import preorder_store as store
+
+
+class EmailTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = str(Path(self.temp.name) / 'commerce.sqlite3')
+        store.initialize(self.path)
+        customer = {'name':'Test Buyer', 'email':'fake@buyer.test', 'address':{'line1':'1 Test St','city':'Miami','state':'FL','postal_code':'33101','country':'US'}}
+        order = store.create_reservation(self.path, 1, 0, customer)
+        self.id = order['id']
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE orders SET status='capture_in_progress',tax_cents=287,total_cents=4381 WHERE id=?", (self.id,))
+            db.execute("INSERT INTO payments(order_id,paypal_order_id) VALUES (?,?)", (self.id, 'TEST'))
+        store.mark_paid(self.path, self.id, 'CAP', {})
+        self.cfg = {'JSM_COMMERCE_DB_PATH':self.path,'COMMERCE_MAIL_FROM':'books@jsmcoop.com', 'COMMERCE_MAIL_REPLY_TO':'books@jsmcoop.com','COMMERCE_SANDBOX_INBOX':'owner@example.com','COMMERCE_SMTP_HOST':'smtp.example.com','COMMERCE_SMTP_PORT':587,'COMMERCE_SMTP_USERNAME':'user','COMMERCE_SMTP_PASSWORD':'secret'}
+        email.migrate(self.path)
+
+    def tearDown(self): self.temp.cleanup()
+
+    def test_order_snapshot_and_sandbox_recipient(self):
+        message = email.render(store.get_order(self.path, self.id), 'order_confirmation', self.cfg, 1)
+        self.assertEqual(message['To'], 'owner@example.com')
+        body = message.get_body(preferencelist=('plain',)).get_content()
+        for expected in ('$32.99', '$7.95', '$2.87', '$43.81', 'January 19', 'Preorder', 'verified and captured'):
+            self.assertIn(expected, body)
+        self.assertNotIn('fake@buyer.test', str(message))
+
+    def test_restart_does_not_resend_ambiguous_delivery(self):
+        with sqlite3.connect(self.path) as db: db.execute("UPDATE notifications SET status='sending' WHERE kind='order_confirmation'")
+        email.migrate(self.path)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT status FROM notifications WHERE kind='order_confirmation'").fetchone()[0], 'uncertain')
+            self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE kind='admin_order_confirmation'").fetchone()[0], 1)
+
+    def test_connection_failure_retries_without_losing_order(self):
+        with patch('commerce_email.smtplib.SMTP', side_effect=OSError('connection failed')):
+            self.assertTrue(email.process_one(self.cfg))
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT status,attempts,last_error FROM notifications WHERE kind='order_confirmation'").fetchone(), ('retry',1,'OSError'))
+        self.assertEqual(store.get_order(self.path,self.id)['status'], 'paid')
+
+    def test_incomplete_sandbox_config_fails_closed(self):
+        with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError): email.config()
+
+if __name__ == '__main__': unittest.main()

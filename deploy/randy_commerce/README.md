@@ -18,3 +18,21 @@ journalctl --user -u jsm-commerce-sandbox.service -n 50 --no-pager
 Before exposing this service publicly, check that anonymous checkout requests receive 401, administration and database paths receive 404, a tester can open the checkout over HTTPS, and the webhook is reachable. Do not log credentials or customer data. Backups contain customer information and must stay private. A genuine sandbox payment and verification of its webhook, email, refunds and recovery remain necessary. The existing mail outbox does not send real emails, and the tax policy, cumulative sales controls, fulfillment basis and production security remain incomplete.
 
 Administration is bound separately to RANDY's loopback port 8800. From the owner's computer, run `ssh -L 8800:127.0.0.1:8800 randy`, keep that SSH session open, and visit `http://localhost:8800/admin/login`. The generated `ADMIN_USERNAME` and `ADMIN_PASSWORD` are in the same private environment file. Never expose port 8800 through Funnel. The public sandbox port blocks `/admin` entirely. The admin page has been checked against the isolated database, but no paid-order lifecycle has been verified.
+
+The sandbox email worker uses the existing outbox and requires a separate private
+`config/email.env`, loaded alongside `config/sandbox.env`. Configure
+`COMMERCE_SMTP_HOST`, `COMMERCE_SMTP_PORT`, `COMMERCE_SMTP_USERNAME`,
+`COMMERCE_SMTP_PASSWORD`, `COMMERCE_MAIL_FROM`, `COMMERCE_MAIL_REPLY_TO`, and
+`COMMERCE_SANDBOX_INBOX`. The worker refuses to start without all of them. It
+routes every sandbox message to that single explicitly authorized inbox; it
+never uses the sandbox buyer's address as the recipient. Keep the file mode
+0600 and never commit it. Authenticate the sender with the provider and check
+SPF, DKIM and DMARC before activation.
+
+Install and enable `jsm-commerce-email.service` only after configuring the
+recipient and verifying the sender. `sent` records indicate SMTP acceptance,
+not inbox receipt. Failures before submission retry with backoff. Interrupted
+or ambiguous submission is marked `uncertain`; check the provider before an
+operator retries it to avoid duplicates. The admin screen exposes outstanding
+notifications and an explicit retry. The worker is sandbox-only; this does not
+activate customer payments or production email.

@@ -31,6 +31,9 @@ def initialize(path):
           id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL,
           status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL, UNIQUE(order_id,kind));
+        CREATE TABLE IF NOT EXISTS notification_details (
+          order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL, message TEXT NOT NULL,
+          PRIMARY KEY(order_id,kind));
         CREATE TABLE IF NOT EXISTS refunds (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), status TEXT NOT NULL,
           amount_cents INTEGER NOT NULL, provider_refund_id TEXT UNIQUE, created_at TEXT NOT NULL);
@@ -174,6 +177,24 @@ def mark_shipped(path, order_id, tracking):
             db.rollback(); raise
 
 
+
+def queue_shipping_delay(path, order_id, message):
+    message = message.strip()
+    if not message or len(message) > 1000:
+        raise ValueError('A shipping update of up to 1000 characters is required')
+    with closing(connect(path)) as db:
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            row = db.execute("SELECT status FROM orders WHERE id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'paid': raise ValueError('Order must be paid and unshipped')
+            if db.execute("SELECT 1 FROM notifications WHERE order_id=? AND kind='shipping_delay'", (str(order_id),)).fetchone():
+                raise ValueError('A shipping update is already recorded')
+            db.execute("INSERT INTO notification_details(order_id,kind,message) VALUES (?,'shipping_delay',?)", (str(order_id),message))
+            db.execute("INSERT INTO notifications(order_id,kind,created_at) VALUES (?,'shipping_delay',?)", (str(order_id),datetime.now(timezone.utc).isoformat()))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
+
 def save_review(path, order_id, shipping):
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
@@ -214,7 +235,7 @@ def mark_paid(path, order_id, capture_id, buyer):
                 raise ValueError('Order cannot be marked paid')
             db.execute('UPDATE payments SET capture_id=?,buyer=?,paid_at=? WHERE order_id=?',(capture_id,json.dumps(buyer),datetime.now(timezone.utc).isoformat(),str(order_id)))
             db.execute("UPDATE orders SET status='paid' WHERE id=?",(str(order_id),))
-            db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'order_confirmation',?)",(str(order_id),datetime.now(timezone.utc).isoformat()))
+            db.executemany("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,?,?)", [(str(order_id), kind, datetime.now(timezone.utc).isoformat()) for kind in ('order_confirmation', 'admin_order_confirmation')])
             db.commit()
         except BaseException:
             db.rollback(); raise
@@ -222,8 +243,14 @@ def mark_paid(path, order_id, capture_id, buyer):
 
 def cancel_pending(path, order_id):
     with closing(connect(path)) as db:
-        changed=db.execute("UPDATE orders SET status='cancelled' WHERE id=? AND status='pending'",(str(order_id),)).rowcount
-        if not changed: raise ValueError('Cannot cancel this order')
+        db.execute('BEGIN IMMEDIATE')
+        try:
+            changed=db.execute("UPDATE orders SET status='cancelled' WHERE id=? AND status='pending'",(str(order_id),)).rowcount
+            if not changed: raise ValueError('Cannot cancel this order')
+            db.execute("INSERT OR IGNORE INTO notifications(order_id,kind,created_at) VALUES (?,'cancellation_confirmation',?)", (str(order_id),datetime.now(timezone.utc).isoformat()))
+            db.commit()
+        except BaseException:
+            db.rollback(); raise
 
 
 def by_paypal(path, paypal_id):
