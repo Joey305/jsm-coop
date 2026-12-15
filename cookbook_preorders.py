@@ -527,7 +527,9 @@ def admin():
                 flash('Shipping update queued.', 'success')
             elif request.form.get('action')=='retry_notification':
                 with store.closing(store.connect(cfg['database'])) as db:
-                    changed = db.execute("UPDATE notifications SET status='pending' WHERE id=? AND status IN ('retry','uncertain')", (int(request.form['notification_id']),)).rowcount
+                    columns = {row['name'] for row in db.execute('PRAGMA table_info(notifications)')}
+                    reset = ",next_attempt_at=NULL" if 'next_attempt_at' in columns else ''
+                    changed = db.execute("UPDATE notifications SET status='pending'" + reset + " WHERE id=? AND status IN ('retry','uncertain')", (int(request.form['notification_id']),)).rowcount
                     if not changed: raise ValueError('Notification cannot be retried')
                 flash('Notification queued for retry.','success')
             elif request.form.get('action')=='ship':
@@ -539,7 +541,7 @@ def admin():
         return redirect(url_for('cookbook_preorders.admin'))
     try:
         with store.closing(store.connect(cfg['database'])) as db:
-            notifications = [dict(row) for row in db.execute("SELECT id,order_id,kind,status,attempts FROM notifications WHERE status != 'sent' ORDER BY id DESC LIMIT 500")]
+            notifications = [dict(row) for row in db.execute("SELECT * FROM notifications WHERE status != 'sent' ORDER BY id DESC LIMIT 500")]
         return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),notifications=notifications,money=money)
     except (sqlite3.Error,RuntimeError):
         current_app.logger.exception('Cookbook preorder admin unavailable')
