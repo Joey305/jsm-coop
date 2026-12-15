@@ -370,6 +370,10 @@ def cancelled():
     order=owned_order(cfg)
     if order['status'] in ('paid','shipped'):
         return redirect(url_for('cookbook_preorders.complete'))
+    if order['status'] == 'cancelled':
+        session.pop('cookbook_order_id', None)
+        flash('This sandbox reservation has already expired or been cancelled. No payment was taken through this checkout.', 'info')
+        return redirect(url_for('cookbook_preorders.preorder'))
     if request.method == 'GET':
         return render_template('cookbook_preorder_cancel.html',order=order,csrf=csrf_token())
     csrf_check()

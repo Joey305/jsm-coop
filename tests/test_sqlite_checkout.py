@@ -69,6 +69,26 @@ class CheckoutTests(unittest.TestCase):
         self.assertIn(b'Choose a valid U.S. state',result.data)
         self.assertEqual(store.orders(self.path),[])
 
+    def test_expired_cancellation_returns_to_checkout_without_warning(self):
+        import sqlite3
+        self.begin()
+        order=store.orders(self.path)[0]
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE orders SET expires_at='2000-01-01T00:00:00+00:00' WHERE id=?",(order['id'],))
+        response=self.client.get('/books/diabetic-diets-2027/preorder/cancelled/',follow_redirects=True)
+        self.assertEqual(response.status_code,200)
+        self.assertIn(b'already expired or been cancelled',response.data)
+        self.assertEqual(store.get_order(self.path,order['id'])['status'],'cancelled')
+
+    def test_review_contact_links_to_public_website(self):
+        self.begin()
+        self.simulate_timeout=True
+        with self.client.session_transaction() as session:
+            csrf=session['cookbook_csrf']
+        response=self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
+        self.assertEqual(response.status_code,409)
+        self.assertIn(b'href="https://jsmcoop.com/contact"',response.data)
+
     def test_checkout_capture_and_restart(self):
         csrf=self.begin()
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
