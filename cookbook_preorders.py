@@ -30,12 +30,15 @@ def settings():
     def cents(name):
         value = str(config.get(name, '')).strip()
         return int(value) if value.isdigit() else None
+    mode = config.get('COOKBOOK_PREORDER_MODE', 'disabled')
+    prefix = 'COOKBOOK_LIVE_PAYPAL_' if mode == 'production' else 'COOKBOOK_SANDBOX_PAYPAL_'
     return {
-        'mode': config.get('COOKBOOK_PREORDER_MODE', 'disabled'),
+        'mode': mode,
         'database': config.get('JSM_COMMERCE_DB_PATH', ''),
-        'client': config.get('COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID', ''),
-        'secret': config.get('COOKBOOK_SANDBOX_PAYPAL_SECRET', ''),
-        'webhook_id': config.get('COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID', ''),
+        'client': config.get(prefix + 'CLIENT_ID', ''),
+        'secret': config.get(prefix + 'SECRET', ''),
+        'webhook_id': config.get(prefix + 'WEBHOOK_ID', ''),
+        'merchant_id': config.get('COOKBOOK_LIVE_MERCHANT_ID', '') if mode == 'production' else '',
         'us_shipping': cents('COOKBOOK_US_SHIPPING_CENTS'),
         'ca_shipping': cents('COOKBOOK_CA_SHIPPING_CENTS'),
         'ca_additional': cents('COOKBOOK_CA_ADDITIONAL_CENTS'),
@@ -65,8 +68,14 @@ def money(cents):
     return '—' if cents is None else f'{cents // 100}.{cents % 100:02d}'
 
 
+def paypal_api_base(cfg):
+    if cfg.get('mode') == 'sandbox': return API
+    if cfg.get('mode') == 'production': return 'https://api-m.paypal.com'
+    raise ValueError('Unknown PayPal environment')
+
+
 def token(cfg):
-    response = requests.post(API + '/v1/oauth2/token', auth=(cfg['client'], cfg['secret']), data={'grant_type': 'client_credentials'}, timeout=15)
+    response = requests.post(paypal_api_base(cfg) + '/v1/oauth2/token', auth=(cfg['client'], cfg['secret']), data={'grant_type': 'client_credentials'}, timeout=15)
     response.raise_for_status()
     return response.json()['access_token']
 
@@ -75,12 +84,12 @@ def paypal(cfg, method, path, *, body=None, request_id=None):
     headers = {'Authorization': 'Bearer ' + token(cfg), 'Content-Type': 'application/json', 'Prefer': 'return=representation'}
     if request_id:
         headers['PayPal-Request-Id'] = request_id
-    response = requests.request(method, API + path, headers=headers, json=body, timeout=25)
+    response = requests.request(method, paypal_api_base(cfg) + path, headers=headers, json=body, timeout=25)
     response.raise_for_status()
     return response.json()
 
 
-def paypal_body(order):
+def paypal_body(order, cfg=None):
     if order.get('tax_cents') is None or order.get('total_cents') is None or not order.get('tax_quote'):
         raise ValueError('A locked tax quote is required')
     items=[]
@@ -95,9 +104,12 @@ def paypal_body(order):
                       'admin_area_1': address['state'], 'postal_code': address['postal_code'],
                       'country_code': address['country'].upper()}
     if address.get('line2'): paypal_address['address_line_2'] = address['line2']
+    cfg = cfg or {'mode': 'sandbox'}
+    unit_payee = {'payee': {'merchant_id': cfg['merchant_id']}} if cfg.get('mode') == 'production' and cfg.get('merchant_id') else {}
+    if cfg.get('mode') == 'production' and not unit_payee: raise ValueError('Expected merchant is not configured')
     return {
         'intent': 'CAPTURE',
-        'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description':'JSM Cooperative sandbox order', 'items':items,
+        'purchase_units': [{'reference_id':str(order['id']), 'custom_id':str(order['id']), 'description': 'JSM Cooperative order' if cfg.get('mode') == 'production' else 'JSM Cooperative sandbox order', 'items':items, **unit_payee,
             'shipping': {'name': {'full_name': order['name']}, 'address': paypal_address},
             'amount': {'currency_code':'USD','value':money(order['total_cents']), 'breakdown': {
                 'item_total':{'currency_code':'USD','value':money(order['subtotal_cents'])},
@@ -110,13 +122,15 @@ def paypal_body(order):
     }
 
 
-def approval_link(payload):
+def approval_link(payload, cfg=None):
+    mode = (cfg or {}).get('mode', 'sandbox')
+    allowed = ('www.sandbox.paypal.com', 'sandbox.paypal.com') if mode == 'sandbox' else ('www.paypal.com', 'paypal.com') if mode == 'production' else ()
     for link in payload.get('links', []):
         if link.get('rel') in ('payer-action', 'approve'):
             url=link.get('href',''); parsed=urlparse(url)
-            if parsed.scheme == 'https' and parsed.hostname in ('www.sandbox.paypal.com','sandbox.paypal.com'):
+            if parsed.scheme == 'https' and parsed.hostname in allowed:
                 return url
-    raise ValueError('PayPal did not provide a sandbox approval link')
+    raise ValueError('PayPal did not provide an approved link')
 
 
 def owned_order(cfg):
@@ -138,7 +152,15 @@ def current_tax_quote(order):
     return bool(quote)
 
 
-def approved_shipping(payload, order):
+def verify_payee(unit, cfg):
+    if cfg and cfg.get('mode') == 'production':
+        expected = cfg.get('merchant_id', '')
+        actual = (unit.get('payee') or {}).get('merchant_id', '')
+        if not expected or not actual or not secrets.compare_digest(str(expected), str(actual)):
+            raise ValueError('PayPal merchant does not match configured merchant')
+
+
+def approved_shipping(payload, order, cfg=None):
     """Verify the provider's approval and return its complete destination.
 
     This is a sandbox review snapshot, not an address validation or a tax quote.
@@ -147,6 +169,7 @@ def approved_shipping(payload, order):
     if (payload.get('id') != order['paypal_order_id'] or payload.get('status') != 'APPROVED'
             or len(units) != 1 or units[0].get('custom_id') != str(order['id'])):
         raise ValueError('PayPal approval does not match reservation')
+    verify_payee(units[0], cfg)
     amount = units[0].get('amount') or {}
     shipping = units[0].get('shipping') or {}
     address = shipping.get('address') or {}
@@ -268,8 +291,8 @@ def quote_review():
         return render_template('cookbook_preorder_quote.html',order=order,money=money,csrf=csrf_token())
     csrf_check()
     try:
-        result=paypal(cfg,'POST','/v2/checkout/orders',body=paypal_body(order),request_id=order['id'].replace('-', '')+'-c')
-        target=approval_link(result)
+        result=paypal(cfg,'POST','/v2/checkout/orders',body=paypal_body(order,cfg),request_id=order['id'].replace('-', '')+'-c')
+        target=approval_link(result,cfg)
         paypal_id=result.get('id','')
         if not paypal_id or len(paypal_id)>100:
             raise ValueError('Invalid PayPal order ID')
@@ -295,7 +318,7 @@ def approved():
         return render_template('cookbook_preorder_review.html',order=order),409
     try:
         remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
-        shipping = approved_shipping(remote, order)
+        shipping = approved_shipping(remote, order, cfg)
         store.save_review(cfg['database'], order['id'], shipping)
     except ValueError as exc:
         current_app.logger.warning('Sandbox preorder review could not be verified')
@@ -307,12 +330,13 @@ def approved():
     return render_template('cookbook_preorder_confirm.html',order=order,shipping=shipping,csrf=csrf_token(),money=money)
 
 
-def verified_capture(payload, order):
+def verified_capture(payload, order, cfg=None):
     if payload.get('id') != order['paypal_order_id'] or payload.get('status') != 'COMPLETED':
         raise ValueError('PayPal order is not complete')
     units=payload.get('purchase_units') or []
     if len(units)!=1 or units[0].get('custom_id') != str(order['id']):
         raise ValueError('PayPal order does not match reservation')
+    verify_payee(units[0], cfg)
     ship=units[0].get('shipping') or {}
     address=ship.get('address') or {}
     if (address.get('country_code') != order['country']
@@ -348,7 +372,7 @@ def capture():
         return render_template('cookbook_preorder_review.html', order=owned), 409
     try:
         remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + owned['paypal_order_id'])
-        shipping = approved_shipping(remote, owned)
+        shipping = approved_shipping(remote, owned, cfg)
         if not owned['approved_shipping'] or shipping != owned['approved_shipping']:
             raise ValueError('Destination was not reviewed or has changed')
         # Commit before the external call; a crash leaves a non-expiring hold.
@@ -357,7 +381,7 @@ def capture():
         return render_template('cookbook_preorder_review.html', order=owned), 409
     try:
         captured = paypal(cfg, 'POST', '/v2/checkout/orders/' + owned['paypal_order_id'] + '/capture', body={}, request_id=owned['id'].replace('-', '') + '-p')
-        capture_id, buyer = verified_capture(captured, owned)
+        capture_id, buyer = verified_capture(captured, owned, cfg)
         store.mark_paid(cfg['database'], owned['id'], capture_id, buyer)
     except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
         store.mark_uncertain(cfg['database'], owned['id'])
@@ -412,7 +436,7 @@ def reconcile_paid_order(cfg, order_id):
     if not order or order['status'] not in ('capture_in_progress','payment_uncertain') or not order['paypal_order_id']:
         raise ValueError('Order cannot be reconciled')
     result = paypal(cfg, 'GET', '/v2/checkout/orders/' + order['paypal_order_id'])
-    capture_id, buyer = verified_capture(result, order)
+    capture_id, buyer = verified_capture(result, order, cfg)
     store.mark_paid(cfg['database'], order_id, capture_id, buyer)
 
 
