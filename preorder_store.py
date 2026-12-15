@@ -34,6 +34,10 @@ def initialize(path):
         CREATE TABLE IF NOT EXISTS notification_details (
           order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL, message TEXT NOT NULL,
           PRIMARY KEY(order_id,kind));
+        CREATE TABLE IF NOT EXISTS shipping_delays (
+          id INTEGER PRIMARY KEY, order_id TEXT NOT NULL REFERENCES orders(id),
+          revised_date TEXT NOT NULL, response_due TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'awaiting_response',
+          details TEXT NOT NULL, created_at TEXT NOT NULL, responded_at TEXT, response_evidence TEXT);
         CREATE TABLE IF NOT EXISTS refunds (
           order_id TEXT PRIMARY KEY REFERENCES orders(id), status TEXT NOT NULL,
           amount_cents INTEGER NOT NULL, provider_refund_id TEXT UNIQUE, created_at TEXT NOT NULL);
@@ -171,6 +175,8 @@ def mark_shipped(path, order_id, tracking, carrier=''):
             row = db.execute("SELECT status FROM orders WHERE id=?", (str(order_id),)).fetchone()
             if not row or row['status'] != 'paid' or db.execute('SELECT 1 FROM fulfillment WHERE order_id=?',(str(order_id),)).fetchone():
                 raise ValueError('Only unshipped paid orders can be shipped')
+            if db.execute("SELECT 1 FROM shipping_delays WHERE order_id=? AND status != 'consented'", (str(order_id),)).fetchone():
+                raise ValueError('A delay response or cancellation remains unresolved')
             for item in db.execute('SELECT sku,quantity FROM order_items WHERE order_id=?',(str(order_id),)).fetchall():
                 result = db.execute('UPDATE physical_stock SET on_hand=on_hand-? WHERE sku=? AND on_hand>=?', (item['quantity'],item['sku'],item['quantity']))
                 if result.rowcount != 1: raise InventoryError('Insufficient physical stock')
@@ -182,22 +188,47 @@ def mark_shipped(path, order_id, tracking, carrier=''):
 
 
 
-def queue_shipping_delay(path, order_id, message):
+def queue_shipping_delay(path, order_id, message, revised_date, response_due):
     message = message.strip()
     if not message or len(message) > 1000:
         raise ValueError('A shipping update of up to 1000 characters is required')
+    revised = date.fromisoformat(revised_date)
+    deadline = date.fromisoformat(response_due)
+    if deadline > revised:
+        raise ValueError('The response deadline must not follow the revised shipping date')
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            row = db.execute("SELECT status FROM orders WHERE id=?", (str(order_id),)).fetchone()
-            if not row or row['status'] != 'paid': raise ValueError('Order must be paid and unshipped')
-            if db.execute("SELECT 1 FROM notifications WHERE order_id=? AND kind='shipping_delay'", (str(order_id),)).fetchone():
-                raise ValueError('A shipping update is already recorded')
-            db.execute("INSERT INTO notification_details(order_id,kind,message) VALUES (?,'shipping_delay',?)", (str(order_id),message))
-            db.execute("INSERT INTO notifications(order_id,kind,created_at) VALUES (?,'shipping_delay',?)", (str(order_id),datetime.now(timezone.utc).isoformat()))
+            row = db.execute("SELECT o.status,f.order_id AS shipped FROM orders o LEFT JOIN fulfillment f ON f.order_id=o.id WHERE o.id=?", (str(order_id),)).fetchone()
+            if not row or row['status'] != 'paid' or row['shipped']:
+                raise ValueError('Order must be paid and unshipped')
+            now = datetime.now(timezone.utc).isoformat()
+            cur = db.execute("INSERT INTO shipping_delays(order_id,revised_date,response_due,details,created_at) VALUES (?,?,?,?,?)", (str(order_id),revised.isoformat(),deadline.isoformat(),message,now))
+            kind = 'shipping_delay:' + str(cur.lastrowid)
+            notice = (message + '\nRevised expected shipping date: ' + revised.isoformat() +
+                      '. Please respond by ' + deadline.isoformat() +
+                      ' to consent to the delay or cancel for a full refund. Contact us using the support address below.')
+            db.execute('INSERT INTO notification_details(order_id,kind,message) VALUES (?,?,?)', (str(order_id),kind,notice))
+            db.execute('INSERT INTO notifications(order_id,kind,created_at) VALUES (?,?,?)', (str(order_id),kind,now))
             db.commit()
+            return cur.lastrowid
         except BaseException:
             db.rollback(); raise
+
+
+def record_delay_response(path, delay_id, response, evidence):
+    evidence = evidence.strip()
+    if response not in ('consented', 'cancel_requested') or not evidence or len(evidence) > 1000:
+        raise ValueError('Record the customer response and supporting evidence')
+    with closing(connect(path)) as db:
+        changed = db.execute("UPDATE shipping_delays SET status=?,responded_at=?,response_evidence=? WHERE id=? AND status='awaiting_response'", (response,datetime.now(timezone.utc).isoformat(),evidence,int(delay_id))).rowcount
+        if changed != 1: raise ValueError('Delay response was already recorded or is unavailable')
+
+
+def shipping_delay_history(path):
+    with closing(connect(path)) as db:
+        return [dict(row) for row in db.execute('SELECT * FROM shipping_delays ORDER BY id DESC LIMIT 500')]
+
 
 def save_review(path, order_id, shipping):
     with closing(connect(path)) as db:

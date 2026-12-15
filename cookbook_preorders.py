@@ -540,8 +540,11 @@ def admin():
                     raise ValueError('Refund requires reconciliation')
                 flash('Sandbox refund recorded. Inventory remains allocated for review.', 'success')
             elif request.form.get('action')=='shipping_delay':
-                store.queue_shipping_delay(cfg['database'], request.form['order_id'], request.form.get('message', ''))
+                store.queue_shipping_delay(cfg['database'], request.form['order_id'], request.form.get('message', ''), request.form.get('revised_date', ''), request.form.get('response_due', ''))
                 flash('Shipping update queued.', 'success')
+            elif request.form.get('action')=='delay_response':
+                store.record_delay_response(cfg['database'], request.form['delay_id'], request.form.get('response', ''), request.form.get('evidence', ''))
+                flash('Customer response recorded. Cancellation requests require a refund.', 'success')
             elif request.form.get('action')=='retry_notification':
                 with store.closing(store.connect(cfg['database'])) as db:
                     columns = {row['name'] for row in db.execute('PRAGMA table_info(notifications)')}
@@ -559,7 +562,7 @@ def admin():
     try:
         with store.closing(store.connect(cfg['database'])) as db:
             notifications = [dict(row) for row in db.execute("SELECT * FROM notifications WHERE status != 'sent' ORDER BY id DESC LIMIT 500")]
-        return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),notifications=notifications,money=money)
+        return render_template('admin/cookbook_preorders.html',inventory=store.inventory(cfg['database']),orders=store.orders(cfg['database']),notifications=notifications,delays=store.shipping_delay_history(cfg['database']),money=money)
     except (sqlite3.Error,RuntimeError):
         current_app.logger.exception('Cookbook preorder admin unavailable')
         return render_template('cookbook_preorder_unavailable.html'),503

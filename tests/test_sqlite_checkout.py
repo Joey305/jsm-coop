@@ -343,6 +343,24 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(new['shipping_cents'],999)
         self.assertIn(b'100.00',self.client.get('/shop/').data)
 
+    def test_repeat_delays_retain_responses_and_hold_shipment(self):
+        import sqlite3
+        csrf = self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token':csrf})
+        order = store.orders(self.path)[0]
+        store.set_limits(self.path, 100, 25, 100, 25)
+        first = store.queue_shipping_delay(self.path, order['id'], 'The printer is delayed.', '2027-02-20', '2027-02-01')
+        with self.assertRaises(ValueError): store.mark_shipped(self.path, order['id'], 'TRACK')
+        store.record_delay_response(self.path, first, 'consented', 'Customer email dated January 20')
+        second = store.queue_shipping_delay(self.path, order['id'], 'A further delay occurred.', '2027-03-20', '2027-03-01')
+        with self.assertRaises(ValueError): store.mark_shipped(self.path, order['id'], 'TRACK')
+        store.record_delay_response(self.path, second, 'cancel_requested', 'Customer requested cancellation')
+        with self.assertRaises(ValueError): store.mark_shipped(self.path, order['id'], 'TRACK')
+        history = store.shipping_delay_history(self.path)
+        self.assertEqual([r['status'] for r in history], ['cancel_requested', 'consented'])
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE order_id=? AND kind LIKE 'shipping_delay:%'", (order['id'],)).fetchone()[0], 2)
+
     def test_fulfillment_export_and_tracking_keep_snapshot(self):
         import csv, io
         self.assertEqual(self.client.get('/admin/commerce/fulfillment.csv').status_code, 302)

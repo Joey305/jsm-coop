@@ -45,7 +45,8 @@ def render(order, kind, cfg, notification_id):
               'admin_order_confirmation': 'New paid order', 'shipment_confirmation': 'Your order has shipped',
               'refund_confirmation': 'Your refund is confirmed', 'cancellation_confirmation': 'Your order is cancelled',
               'shipping_delay': 'An update on your shipping window'}
-    title = titles[kind]
+    template_kind = 'shipping_delay' if kind.startswith('shipping_delay:') else kind
+    title = titles[template_kind]
     money = lambda n: '${:,.2f}'.format((n or 0) / 100)
     items = [f"{i['quantity']} × {i['product_name']} — {i['variant_name']} ({i['purchase_type']}) · {money(i['unit_cents'])} each · ships {i['fulfillment_commitment']}" for i in order['items']]
     address = order.get('approved_shipping') or order['address']
@@ -59,7 +60,7 @@ def render(order, kind, cfg, notification_id):
     lines += ['Shipping address: ' + ', '.join(str(x) for x in address_parts if x)]
     if kind == 'shipment_confirmation':
         lines += ['Carrier: ' + (order.get('carrier') or 'Not provided'), 'Tracking: ' + (order.get('tracking_number') or 'Not provided')]
-    if kind == 'shipping_delay': lines += [order['notification_message']]
+    if template_kind == 'shipping_delay': lines += [order['notification_message']]
     lines += [f"Questions? Contact {cfg['COMMERCE_MAIL_REPLY_TO']}"]
     if sandbox: lines.append('SANDBOX TEST — no real payment or fulfillment.')
     msg = EmailMessage()
@@ -110,7 +111,7 @@ def process_one(cfg):
     started_data = False
     try:
         order = store.get_order(path, row['order_id'])
-        if row['kind'] == 'shipping_delay':
+        if row['kind'] == 'shipping_delay' or row['kind'].startswith('shipping_delay:'):
             with closing(connect(path)) as db:
                 details = db.execute('SELECT message FROM notification_details WHERE order_id=? AND kind=?', (row['order_id'], row['kind'])).fetchone()
             if not details: raise ValueError('Shipping delay details are missing')

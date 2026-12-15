@@ -60,6 +60,20 @@ class EmailTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status,attempts FROM notifications WHERE kind='order_confirmation'").fetchone(), ('sent',2))
         self.assertEqual(store.get_order(self.path, self.id)['status'], 'paid')
 
+    def test_distinct_delay_notices_retain_content_and_use_owner_inbox(self):
+        store.queue_shipping_delay(self.path, self.id, 'A printer delay.', '2027-02-20', '2027-02-01')
+        store.queue_shipping_delay(self.path, self.id, 'A further delay.', '2027-03-20', '2027-03-01')
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE notifications SET status='sent' WHERE kind IN ('order_confirmation','admin_order_confirmation')")
+        with patch('commerce_email.smtplib.SMTP') as smtp:
+            self.assertTrue(email.process_one(self.cfg))
+            self.assertTrue(email.process_one(self.cfg))
+            sent = [c.args[0] for c in smtp.return_value.__enter__.return_value.send_message.call_args_list]
+        self.assertEqual(len(sent), 2)
+        self.assertEqual([str(m['To']) for m in sent], ['owner@example.com', 'owner@example.com'])
+        self.assertIn('A printer delay.', sent[0].get_body(preferencelist=('plain',)).get_content())
+        self.assertIn('A further delay.', sent[1].get_body(preferencelist=('plain',)).get_content())
+
     def test_production_routes_customer_and_admin_separately(self):
         order = store.get_order(self.path, self.id)
         cfg = {**self.cfg, 'MODE':'production', 'COMMERCE_ADMIN_INBOX':'admin@example.com'}
