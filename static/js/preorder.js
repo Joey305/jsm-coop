@@ -7,7 +7,7 @@ if (preorderForm) {
     const subtotal = paper * Number(preorderForm.dataset.paperbackPrice) + hard * Number(preorderForm.dataset.hardcoverPrice);
     const us = preorderForm.elements.country.value === 'US';
     const threshold = Number(preorderForm.dataset.freeShipping);
-    const shipping = us ? (subtotal >= threshold ? 0 : Number(preorderForm.dataset.usShipping)) : Number(preorderForm.dataset.caShipping) + Math.max(0, paper + hard - 1) * Number(preorderForm.dataset.caAdditional);
+    const shipping = subtotal >= threshold ? 0 : Number(preorderForm.dataset.usShipping);
     preorderForm.querySelector('[data-subtotal]').textContent = money(subtotal);
     preorderForm.querySelector('[data-shipping]').textContent = subtotal ? money(shipping) : 'Calculated by destination';
     preorderForm.querySelector('[data-total]').textContent = subtotal ? money(subtotal + shipping) : 'Choose quantities';

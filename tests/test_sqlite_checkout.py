@@ -24,7 +24,7 @@ class CheckoutTests(unittest.TestCase):
         self.config.start()
         self.client=site.app.test_client()
         self.calls=[]
-        self.fail=False
+        self.simulate_timeout=False
         self.patcher=patch.object(checkout,'paypal',side_effect=self.paypal)
         self.patcher.start()
         self.geocoder=patch('sandbox_tax.lookup_reference', return_value={'county':'MIAMI-DADE','county_id':'086','source':'fixture','dataset_sha256':'fixture','dataset_effective':'2026-01-01','dataset_authenticity':'fixture'})
@@ -42,7 +42,7 @@ class CheckoutTests(unittest.TestCase):
         if method=='GET':
             unit['amount']={'currency_code':'USD','value':checkout.money(order['total_cents'])}
             return {'id':'ORDER123','status':'APPROVED','purchase_units':[unit]}
-        if self.fail: raise requests.Timeout()
+        if self.simulate_timeout: raise requests.Timeout()
         unit['payments']={'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])}}]}
         return {'id':'ORDER123','status':'COMPLETED','purchase_units':[unit]}
     def begin(self):
@@ -54,11 +54,21 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(store.orders(self.path)[0]['status'],'pending')
         quote=self.client.get(response.location)
         self.assertEqual(quote.status_code,200)
-        self.assertIn(b'83.44', quote.data)
+        self.assertIn(b'91.95', quote.data)
         self.assertEqual(self.calls,[])
         self.assertEqual(self.client.post(response.location,data={'csrf_token':csrf}).status_code,303)
         self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
         return csrf
+    def test_state_selection_is_standard_and_invalid_value_cannot_reserve(self):
+        page=self.client.get('/books/diabetic-diets-2027/preorder/')
+        self.assertIn(b'<option value="FL">Florida</option>',page.data)
+        self.assertIn(b'<option value="CA">California</option>',page.data)
+        self.assertIn(b'$80.00',page.data)
+        csrf=re.search(rb'name="csrf_token" value="([^"]+)',page.data).group(1).decode()
+        result=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'state':'Florida','csrf_token':csrf},follow_redirects=True)
+        self.assertIn(b'Choose a valid U.S. state',result.data)
+        self.assertEqual(store.orders(self.path),[])
+
     def test_checkout_capture_and_restart(self):
         csrf=self.begin()
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
@@ -66,7 +76,7 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(sum(path.endswith('/capture') for _,path in self.calls),1)
         store.initialize(self.path)
         order=store.orders(self.path)[0]
-        self.assertEqual((order['status'],order['total_cents'],order['buyer']['address']['postal_code']),('paid',8344,'33032'))
+        self.assertEqual((order['status'],order['total_cents'],order['buyer']['address']['postal_code']),('paid',9195,'33032'))
         self.assertEqual(store.inventory(self.path)['hardcover']['remaining'],24)
         result=subprocess.run([sys.executable, '-c', 'import preorder_store,sys; print(preorder_store.get_order(sys.argv[1],sys.argv[2])["status"])', self.path, order['id']], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), 'paid')
@@ -151,11 +161,11 @@ class CheckoutTests(unittest.TestCase):
                 html=self.client.get('/books/diabetic-diets-2027/preorder/').data
                 csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
                 result=self.client.post('/books/diabetic-diets-2027/preorder/',data={**FORM,'city':'Tampa','postal_code':'33602','csrf_token':csrf})
-                self.assertIn(b'83.83',self.client.get(result.location).data)
+                self.assertIn(b'92.37',self.client.get(result.location).data)
                 self.client.post(result.location,data={'csrf_token':csrf})
                 self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
                 self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
-                self.assertEqual(store.orders(self.path)[0]['tax_cents'],585)
+                self.assertEqual(store.orders(self.path)[0]['tax_cents'],644)
         finally:
             ADDRESS.clear(); ADDRESS.update(original)
 
@@ -168,7 +178,7 @@ class CheckoutTests(unittest.TestCase):
             form={**FORM,'state':'GA','city':'Atlanta','postal_code':'30303','csrf_token':csrf}
             result=self.client.post('/books/diabetic-diets-2027/preorder/',data=form)
             quote=self.client.get(result.location)
-            self.assertIn(b'77.98',quote.data)
+            self.assertIn(b'85.93',quote.data)
             self.client.post(result.location,data={'csrf_token':csrf})
             self.assertEqual(self.client.get('/books/diabetic-diets-2027/preorder/approved/?token=ORDER123').status_code,200)
             self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
@@ -177,16 +187,16 @@ class CheckoutTests(unittest.TestCase):
             ADDRESS.clear(); ADDRESS.update(original)
 
     def test_timeout_retains_allocation(self):
-        csrf=self.begin(); self.fail=True
+        csrf=self.begin(); self.simulate_timeout=True
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,409)
         self.assertEqual(store.orders(self.path)[0]['status'],'payment_uncertain')
         self.assertEqual(store.inventory(self.path)['hardcover']['remaining'],24)
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/cancelled/',data={'csrf_token':csrf}).status_code,409)
     def test_lost_capture_is_reconciled_without_another_capture(self):
-        csrf=self.begin(); self.fail=True
+        csrf=self.begin(); self.simulate_timeout=True
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,409)
         order=store.orders(self.path)[0]
-        completed={'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'83.44'}}]}}]}
+        completed={'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'91.95'}}]}}]}
         with site.app.app_context(), patch.object(checkout,'paypal',return_value=completed) as provider:
             checkout.reconcile_paid_order(checkout.settings(),order['id'])
         self.assertEqual(provider.call_args.args[1],'GET')

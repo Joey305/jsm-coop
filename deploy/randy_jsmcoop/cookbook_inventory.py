@@ -58,7 +58,7 @@ def reserve(path, paperback, hardcover):
     if any(type(q) is not int or q < 0 or q > 100 for q in (paperback, hardcover)) or paperback + hardcover == 0:
         raise ValueError('Select valid book quantities')
     subtotal = paperback * PRICES['paperback'] + hardcover * PRICES['hardcover']
-    shipping = 0 if subtotal >= 7500 else 795
+    shipping = 0 if subtotal >= 8000 else 795
     order_id = str(uuid.uuid4())
     with closing(connect(path)) as db:
         # The write lock covers both the availability check and the insert.

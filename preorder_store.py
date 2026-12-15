@@ -50,7 +50,7 @@ def totals(paperback, hardcover, country, us_shipping, ca_shipping=None, ca_addi
     if type(us_shipping) is not int or us_shipping != 795:
         raise ValueError('Shipping rate is not configured.')
     subtotal = paperback * PRICES['paperback'] + hardcover * PRICES['hardcover']
-    shipping = 0 if subtotal >= 7500 else 795
+    shipping = 0 if subtotal >= 8000 else 795
     return subtotal, shipping, subtotal + shipping
 
 

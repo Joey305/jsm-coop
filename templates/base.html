@@ -635,6 +635,7 @@
   {% if request.endpoint
     and request.endpoint not in signed_promo_suppressed_endpoints
     and not request.endpoint.startswith('admin_')
+    and not request.endpoint.startswith('cookbook_preorders.')
   %}
     {% include "partials/signed_copy_floating_promo.html" %}
   {% endif %}

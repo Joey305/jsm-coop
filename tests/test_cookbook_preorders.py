@@ -12,7 +12,7 @@ import test_sqlite_checkout as shared
 
 class SQLitePreorderRegressionTests(shared.CheckoutTests):
     def test_pricing_and_unit_price_snapshot(self):
-        self.assertEqual(store.totals(1,1,'US',795),(7798,0,7798))
+        self.assertEqual(store.totals(1,1,'US',795),(7798,795,8593))
         self.assertEqual(store.totals(0,2,'US',795),(8998,0,8998))
         for items in ((0,0,'US'),(-1,0,'US'),(True,0,'US'),(1,0,'CA')):
             with self.assertRaises(ValueError): store.totals(*items,795)
@@ -27,7 +27,8 @@ class SQLitePreorderRegressionTests(shared.CheckoutTests):
 
     def test_canadian_destination_is_rejected_before_reservation(self):
         html=self.client.get('/books/diabetic-diets-2027/preorder/').data
-        self.assertNotIn(b'value="CA"',html)
+        self.assertIn(b'<option value="CA">California</option>',html)
+        self.assertNotIn(b'<option value="CA">Canada</option>',html)
         csrf=re.search(rb'name="csrf_token" value="([^"]+)',html).group(1).decode()
         self.client.post('/books/diabetic-diets-2027/preorder/',data={**shared.FORM,'country':'CA','csrf_token':csrf})
         self.assertEqual(store.orders(self.path),[])
@@ -55,18 +56,18 @@ class SQLitePreorderRegressionTests(shared.CheckoutTests):
         csrf=self.begin(); order=store.orders(self.path)[0]
         with site.app.app_context(), patch.object(checkout,'paypal',return_value={'id':'ORDER123','status':'COMPLETED'}):
             with self.assertRaises(ValueError): checkout.release_pending_order(checkout.settings(),order['id'])
-        self.fail=True
+        self.simulate_timeout=True
         self.assertEqual(self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,409)
         with site.app.app_context(), patch.object(checkout,'paypal',return_value={'id':'ORDER123','status':'APPROVED'}):
             with self.assertRaises(ValueError): checkout.release_pending_order(checkout.settings(),order['id'])
         self.assertEqual(store.inventory(self.path)['hardcover']['remaining'],24)
 
     def test_webhook_requires_signature_and_is_idempotent(self):
-        csrf=self.begin(); self.fail=True
+        csrf=self.begin(); self.simulate_timeout=True
         self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
         order=store.orders(self.path)[0]
         event={'event_type':'PAYMENT.CAPTURE.COMPLETED','resource':{'id':'CAP123','supplementary_data':{'related_ids':{'order_id':'ORDER123'}}}}
-        completed={'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':shared.ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'83.44'}}]}}]}
+        completed={'id':'ORDER123','status':'COMPLETED','purchase_units':[{'custom_id':order['id'],'shipping':{'name':{'full_name':'Test Buyer'},'address':shared.ADDRESS},'payments':{'captures':[{'id':'CAP123','status':'COMPLETED','amount':{'currency_code':'USD','value':'91.95'}}]}}]}
         def provider(cfg,method,path,**kwargs):
             return {'verification_status':'SUCCESS' if verified[0] else 'FAILURE'} if 'verify-webhook' in path else completed
         verified=[False]

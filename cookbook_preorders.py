@@ -19,6 +19,11 @@ import sandbox_tax
 bp = Blueprint('cookbook_preorders', __name__)
 API = 'https://api-m.sandbox.paypal.com'
 
+US_STATES = tuple(zip(
+    'AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(),
+    ('Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District of Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming').split('|')
+))
+
 
 def settings():
     config = current_app.config
@@ -179,7 +184,7 @@ def preorder():
         except (sqlite3.Error, RuntimeError):
             current_app.logger.exception('Cookbook preorder inventory unavailable')
             return render_template('cookbook_preorder_unavailable.html'),503
-        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token())
+        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token(), states=US_STATES)
     csrf_check()
     try:
         items={'paperback':int(request.form.get('paperback','0')), 'hardcover':int(request.form.get('hardcover','0'))}
@@ -199,7 +204,7 @@ def shop():
     try:
         products=store.product_catalog(cfg['database'])
         if request.method=='GET':
-            return render_template('commerce_shop.html',products=products,money=money,csrf=csrf_token(),shipping=store.shipping_settings(cfg['database']))
+            return render_template('commerce_shop.html',products=products,money=money,csrf=csrf_token(),shipping=store.shipping_settings(cfg['database']),states=US_STATES)
         csrf_check()
         items={}
         for product in products:
@@ -226,7 +231,9 @@ def submit_cart(cfg, items):
             return render_template('cookbook_preorder_review.html',order=existing),409
     country=request.form.get('country','')
     if country != 'US': raise ValueError('Orders currently ship to United States addresses only.')
-    customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':request.form.get('state',''), 'postal_code':request.form.get('postal_code',''), 'country':country}}
+    state = request.form.get('state', '').strip().upper()
+    if state not in dict(US_STATES): raise ValueError('Choose a valid U.S. state.')
+    customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':state, 'postal_code':request.form.get('postal_code',''), 'country':country}}
     order=store.create_cart_reservation(cfg['database'],items,customer)
     try:
         quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''))

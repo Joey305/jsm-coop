@@ -44,7 +44,7 @@ def initialize(path):
             PRIMARY KEY(order_id,sku));
         CREATE TABLE IF NOT EXISTS commerce_settings (
             key TEXT PRIMARY KEY, value INTEGER NOT NULL CHECK(value >= 0));
-        INSERT OR IGNORE INTO commerce_settings VALUES ('shipping_cents',795),('free_shipping_threshold_cents',7500);
+        INSERT OR IGNORE INTO commerce_settings VALUES ('shipping_cents',795),('free_shipping_threshold_cents',8000);
         CREATE TABLE IF NOT EXISTS reservation_requests (
             request_key TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, response_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS physical_stock (

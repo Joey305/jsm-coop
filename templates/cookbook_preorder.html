@@ -1,27 +1,29 @@
 {% extends 'base.html' %}
 {% block title %}Cookbook preorder test · JSM Cooperative{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/preorder.css') }}">
-<div class="po-wrap"><p class="po-test">SANDBOX TEST · No real payment</p><a class="po-back" href="{{ url_for('cookbook_detail',slug='diabetic-diets-2027') }}">← Back to the cookbook</a>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/preorder.css', v=2) }}">
+<div class="po-wrap"><p class="po-test">SANDBOX TEST · No real payment</p><a class="po-back" href="https://jsmcoop.com/books/diabetic-diets-2027/">← Back to the cookbook</a>
 <h1>Reserve your cookbook.</h1><p>Choose your copies. Estimated shipping: <strong>{{ cfg.window }}</strong>.</p>
 {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<p class="po-message" role="status">{{ message }}</p>{% endfor %}{% endwith %}
-<form method="post" data-preorder-form data-paperback-price="{{ prices.paperback }}" data-hardcover-price="{{ prices.hardcover }}" data-us-shipping="{{ cfg.us_shipping }}" data-free-shipping="{{ cfg.free_shipping }}" data-ca-shipping="{{ cfg.ca_shipping }}" data-ca-additional="{{ cfg.ca_additional }}">
+<form method="post" data-preorder-form data-paperback-price="{{ prices.paperback }}" data-hardcover-price="{{ prices.hardcover }}" data-us-shipping="{{ cfg.us_shipping }}" data-free-shipping="{{ cfg.free_shipping }}">
 <input type="hidden" name="csrf_token" value="{{ csrf }}">
-<div class="po-items"><label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Paperback</strong><small>${{ money(prices.paperback) }} each · {{ available.paperback.remaining }} preorder spots left</small></span></span><input type="number" name="paperback" min="0" max="{{ [available.paperback.remaining,100]|min }}" value="0" required></label>
-<label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Hardcover</strong><small>${{ money(prices.hardcover) }} each · {{ available.hardcover.remaining }} preorder spots left</small></span></span><input type="number" name="hardcover" min="0" max="{{ [available.hardcover.remaining,100]|min }}" value="0" required></label></div>
-<label>Name <input name="name" required maxlength="200"></label>
-<label>Email <input name="email" type="email" required maxlength="200"></label>
-
-<label>Street address <input name="line1" required maxlength="200"></label>
-<label>Apartment or suite <input name="line2" maxlength="200"></label>
-<label>City <input name="city" required maxlength="200"></label>
-<label>State <input name="state" required maxlength="200"></label>
-<label>ZIP code <input name="postal_code" required maxlength="200"></label>
-<label class="po-country">Ship to <select name="country" required><option value="US">United States</option></select></label>
-<p class="po-shipping">U.S. shipping is ${{ '%.2f'|format(cfg.us_shipping / 100) }} for book subtotals under ${{ money(cfg.free_shipping) }} and free on book subtotals of ${{ money(cfg.free_shipping) }} or more. Canadian shipping is coming later.</p>
-<div class="po-summary" aria-live="polite"><div><span>Book subtotal</span><strong data-subtotal>Choose quantities</strong></div><div><span>Shipping</span><strong data-shipping>Calculated by destination</strong></div><div><span>Test total before tax</span><strong data-total>Choose quantities</strong></div><p data-progress></p></div>
-<p class="po-message" role="status">An experimental sandbox tax estimate will be shown on the next screen. This checkout is not ready for customer orders.</p>
-<p>Payment is collected when you complete checkout. These are preorder items; shipping is expected {{ cfg.window }}. This test checkout uses sandbox PayPal and cannot process live payments.</p>
+<fieldset class="po-section"><legend>1. Choose your books</legend><p>Enter a quantity for either edition, or both.</p>
+<div class="po-items"><label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Paperback</strong><small>${{ money(prices.paperback) }} each · {{ available.paperback.remaining }} preorder spots left</small></span></span><span class="po-quantity">Quantity <input type="number" name="paperback" min="0" max="{{ [available.paperback.remaining,100]|min }}" value="0" required inputmode="numeric"></span></label>
+<label><span class="po-item-info"><img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt=""><span><strong>Hardcover</strong><small>${{ money(prices.hardcover) }} each · {{ available.hardcover.remaining }} preorder spots left</small></span></span><span class="po-quantity">Quantity <input type="number" name="hardcover" min="0" max="{{ [available.hardcover.remaining,100]|min }}" value="0" required inputmode="numeric"></span></label></div></fieldset>
+<fieldset class="po-section"><legend>2. Contact and shipping</legend><p>We ship to addresses in the United States.</p><div class="po-fields">
+<label>Full name <input name="name" required maxlength="200" autocomplete="name"></label>
+<label>Email address <input name="email" type="email" required maxlength="200" autocomplete="email"></label>
+<label>Street address <input name="line1" required maxlength="200" autocomplete="address-line1"></label>
+<label>Apartment or suite <span class="po-optional">(optional)</span><input name="line2" maxlength="200" autocomplete="address-line2"></label>
+<div class="po-address-row"><label>City <input name="city" required maxlength="200" autocomplete="address-level2"></label>
+<label>State <select name="state" required autocomplete="address-level1"><option value="">Select a state</option>{% for code, name in states %}<option value="{{ code }}">{{ name }}</option>{% endfor %}</select></label>
+<label>ZIP code <input name="postal_code" required maxlength="10" autocomplete="postal-code" inputmode="numeric" pattern="[0-9]{5}(-[0-9]{4})?" placeholder="12345"></label></div>
+<label>Country <select name="country" required autocomplete="country"><option value="US">United States</option></select></label></div></fieldset>
+<fieldset class="po-section"><legend>3. Review your estimated total</legend>
+<p class="po-shipping">U.S. shipping is ${{ money(cfg.us_shipping) }} on merchandise under ${{ money(cfg.free_shipping) }} and free at ${{ money(cfg.free_shipping) }} or more.</p>
+<div class="po-summary" aria-live="polite"><div><span>Book subtotal</span><strong data-subtotal>Choose quantities</strong></div><div><span>Shipping</span><strong data-shipping>Choose quantities</strong></div><div><span>Test total before tax</span><strong data-total>Choose quantities</strong></div><p data-progress></p></div>
+<p class="po-message" role="status">The next screen shows an experimental sandbox tax estimate and final test total. This checkout is not ready for customer orders.</p>
+<p>Payment is collected when you complete checkout. This test uses sandbox PayPal and cannot process live payments.</p>
 {% if not cfg.checkout_configured %}<p role="status">Sandbox PayPal setup is pending. Checkout is disabled until configuration is complete.</p>{% endif %}
-<button type="submit" {% if not cfg.checkout_configured %}disabled{% endif %}>Review sandbox tax and total →</button></form></div>
-<script src="{{ url_for('static',filename='js/preorder.js') }}" defer></script>{% endblock %}
+<button type="submit" {% if not cfg.checkout_configured %}disabled{% endif %}>Review sandbox tax and total →</button></fieldset></form></div>
+<script src="{{ url_for('static',filename='js/preorder.js', v=2) }}" defer></script>{% endblock %}

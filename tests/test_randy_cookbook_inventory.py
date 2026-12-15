@@ -18,7 +18,7 @@ class InventoryTests(unittest.TestCase):
 
     def test_price_and_reinitialization_preserves_allocations(self):
         result = inventory.reserve(self.path, 1, 1)
-        self.assertEqual((result['subtotal_cents'], result['shipping_cents'], result['total_cents']), (7798, 0, 7798))
+        self.assertEqual((result['subtotal_cents'], result['shipping_cents'], result['total_cents']), (7798, 795, 8593))
         inventory.initialize(self.path)
         with sqlite3.connect(self.path) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM cookbook_reservations').fetchone()[0], 1)

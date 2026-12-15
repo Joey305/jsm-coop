@@ -35,7 +35,7 @@ class CommerceTests(unittest.TestCase):
     def test_snapshots_restart_expiration_and_uncertain_payment(self):
         now = datetime.now(timezone.utc)
         order = store.reserve(self.path, {'paperback':1, 'hardcover':1}, CUSTOMER, now)
-        self.assertEqual((order['subtotal_cents'], order['shipping_cents'], order['total_cents']), (7798, 0, None))
+        self.assertEqual((order['subtotal_cents'], order['shipping_cents'], order['total_cents']), (7798, 795, None))
         with sqlite3.connect(self.path) as db:
             db.execute("UPDATE orders SET status='payment_uncertain' WHERE id=?", (order['id'],))
             db.execute("UPDATE variants SET price_cents=9999, capacity=1, purchase_type='retail' WHERE sku='paperback'")
@@ -48,6 +48,14 @@ class CommerceTests(unittest.TestCase):
         store.reserve(self.path, {'hardcover':24}, CUSTOMER, now + timedelta(hours=1))
         with sqlite3.connect(self.path) as db:
             self.assertEqual(db.execute('SELECT status FROM orders WHERE id=?', (old['id'],)).fetchone()[0], 'cancelled')
+
+    def test_free_shipping_threshold_is_eighty_dollars(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE variants SET price_cents=7999 WHERE sku='paperback'")
+        self.assertEqual(store.reserve(self.path, {'paperback':1}, CUSTOMER)['shipping_cents'],795)
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE variants SET price_cents=8000 WHERE sku='paperback'")
+        self.assertEqual(store.reserve(self.path, {'paperback':1}, CUSTOMER)['shipping_cents'],0)
 
     def test_authenticated_api(self):
         app = Flask(__name__)

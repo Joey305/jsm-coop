@@ -11,9 +11,9 @@ The schema initializes 100 paperback preorder allocations and 25 hardcover alloc
 - A dedicated PostgreSQL database; local SQLite and Heroku's ephemeral filesystem are deliberately not supported for inventory.
 - A real, non-default Flask `SECRET_KEY` and a non-default `ADMIN_PASSWORD` in the test deployment, and HTTPS/secure session cookies in any hosted environment.
 - A PayPal **sandbox** REST application, sandbox seller and buyer test accounts, and a sandbox webhook subscribed to `PAYMENT.CAPTURE.COMPLETED` at `/paypal/cookbooks/webhook/`. These credentials are separate from the signed-book production account configuration.
-- The approved U.S. shipping charge is $7.95 below $75, and shipping is free at $75 or more. The initial preorder is U.S.-only; Canadian rates remain to be determined.
+- The approved U.S. shipping charge is $7.95 below $80, and shipping is free at $80 or more. The initial preorder is U.S.-only; Canadian rates remain to be determined.
 
-Set these as environment/config variables, never in source control: `COOKBOOK_PREORDER_MODE=sandbox`, `COOKBOOK_PREORDER_DATABASE_URL`, `COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID`, `COOKBOOK_SANDBOX_PAYPAL_SECRET`, `COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID`, `COOKBOOK_SHIPPING_WINDOW`, and `SITE_DOMAIN` (the externally reachable HTTPS origin). `COOKBOOK_US_SHIPPING_CENTS` defaults to `795`. The approved shipping window is January 19–31, 2027. All payment calls are hard-coded to PayPal's sandbox. USD prices are fixed server-side: $32.99 paperback, $44.99 hardcover; U.S. shipping is free at a $75 book subtotal. Canadian addresses are currently rejected.
+Set these as environment/config variables, never in source control: `COOKBOOK_PREORDER_MODE=sandbox`, `COOKBOOK_PREORDER_DATABASE_URL`, `COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID`, `COOKBOOK_SANDBOX_PAYPAL_SECRET`, `COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID`, `COOKBOOK_SHIPPING_WINDOW`, and `SITE_DOMAIN` (the externally reachable HTTPS origin). `COOKBOOK_US_SHIPPING_CENTS` defaults to `795`. The approved shipping window is January 19–31, 2027. All payment calls are hard-coded to PayPal's sandbox. USD prices are fixed server-side: $32.99 paperback, $44.99 hardcover; U.S. shipping is free at a $80 book subtotal. Canadian addresses are currently rejected.
 
 Initialize the database **once per test environment**, with the environment variable populated securely:
 

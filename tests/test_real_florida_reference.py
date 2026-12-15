@@ -35,12 +35,12 @@ class RealReferenceTest(unittest.TestCase):
                 form={'csrf_token':csrf,'paperback':'1','hardcover':'1','country':'US','name':'Test Buyer','email':'buyer@example.test','line1':'7102 NE 100TH AVE','city':'GAINESVILLE','state':'FL','postal_code':'32609-4663'}
                 response=client.post('/books/diabetic-diets-2027/preorder/',data=form)
                 self.assertEqual(response.status_code,303)
-                self.assertIn(b'83.83',client.get(response.location).data)
+                self.assertIn(b'92.37',client.get(response.location).data)
                 self.assertEqual(client.post(response.location,data={'csrf_token':csrf}).status_code,303)
                 self.assertEqual(client.get('/books/diabetic-diets-2027/preorder/approved/?token=TESTORDER').status_code,200)
                 self.assertEqual(client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
                 order=store.orders(path)[0]
-                self.assertEqual((order['status'],order['tax_cents'],order['total_cents']),('paid',585,8383))
+                self.assertEqual((order['status'],order['tax_cents'],order['total_cents']),('paid',644,9237))
                 self.assertEqual(order['tax_quote']['jurisdiction'],'Alachua, FL')
 
 @unittest.skipUnless(os.getenv('JSM_TEST_FLORIDA_REFERENCE_2026'), 'Set JSM_TEST_FLORIDA_REFERENCE_2026 to the imported 2026 master')
@@ -67,10 +67,10 @@ class Real2026ReferenceTest(unittest.TestCase):
                 form={'csrf_token':csrf,'paperback':'1','hardcover':'1','country':'US','name':'Test Buyer','email':'buyer@example.test','line1':'7102 NE 100TH AVE','city':'GAINESVILLE','state':'FL','postal_code':'32609-4663'}
                 response=client.post('/books/diabetic-diets-2027/preorder/',data=form)
                 self.assertEqual(response.status_code,303)
-                self.assertIn(b'83.83',client.get(response.location).data)
+                self.assertIn(b'92.37',client.get(response.location).data)
                 self.assertEqual(client.post(response.location,data={'csrf_token':csrf}).status_code,303)
                 self.assertEqual(client.get('/books/diabetic-diets-2027/preorder/approved/?token=TESTORDER').status_code,200)
                 self.assertEqual(client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf}).status_code,302)
                 order=store.orders(path)[0]
-                self.assertEqual((order['status'],order['tax_cents'],order['total_cents']),('paid',585,8383))
+                self.assertEqual((order['status'],order['tax_cents'],order['total_cents']),('paid',644,9237))
                 self.assertEqual(order['tax_quote']['address_dataset_effective'],'2026-07-01')
