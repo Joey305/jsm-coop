@@ -545,8 +545,11 @@ def webhook():
         dollars, cents = amount['value'].split('.')
         try:
             refund_amount = int(dollars)*100+int(cents)
-            if not store.known_partial_refund(cfg['database'], match.group(1), refund_id, refund_amount):
+            if store.known_partial_refund(cfg['database'], match.group(1), refund_id, refund_amount):
+                current_app.logger.warning('Verified partial refund webhook acknowledged')
+            else:
                 store.record_verified_full_refund(cfg['database'], match.group(1), refund_id, refund_amount)
+                current_app.logger.warning('Verified full refund webhook acknowledged')
         except (ValueError, sqlite3.Error):
             current_app.logger.warning('Refund needs manual reconciliation')
             return '', 503

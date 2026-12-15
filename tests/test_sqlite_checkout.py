@@ -175,6 +175,12 @@ class CheckoutTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE kind LIKE 'partial_refund:%'").fetchone()[0],1)
         self.assertEqual(store.get_order(self.path,order['id'])['status'],'paid')
         self.assertTrue(store.known_partial_refund(self.path,'CAP123','REFPART1',1070))
+        event={'event_type':'PAYMENT.CAPTURE.REFUNDED','resource':{'id':'REFPART1','status':'COMPLETED','amount':{'currency_code':'USD','value':'10.70'},'links':[{'rel':'up','href':'https://api-m.sandbox.paypal.com/v2/payments/captures/CAP123'}]}}
+        with patch.object(checkout,'paypal',return_value={'verification_status':'SUCCESS'}):
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/',json=event).status_code,204)
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/',json=event).status_code,204)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE kind LIKE 'partial_refund:%'").fetchone()[0],1)
         with self.assertRaises(ValueError): store.begin_refund(self.path,order['id'])
 
     def test_uncertain_partial_refund_is_not_repeated_and_can_be_verified(self):
