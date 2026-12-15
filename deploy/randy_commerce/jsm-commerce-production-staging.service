@@ -1,0 +1,17 @@
+[Unit]
+Description=JSM production commerce staging (purchasing disabled)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/jsm-commerce-production/app
+EnvironmentFile=%h/jsm-commerce-production/config/production.env
+ExecStart=%h/jsm-commerce-sandbox/venv/bin/gunicorn --bind 127.0.0.1:8801 --workers 1 --timeout 60 deploy.randy_commerce.production_staging_wsgi:application
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target
