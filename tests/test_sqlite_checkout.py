@@ -131,6 +131,23 @@ class CheckoutTests(unittest.TestCase):
         with self.assertRaises(ValueError): store.deliver_notification(self.path,notification_id,lambda **message:sent.append(message))
         self.assertEqual(len(sent),1)
 
+    def test_duplicate_capture_webhook_acknowledges_without_duplicate_notifications(self):
+        import sqlite3
+        csrf = self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token': csrf})
+        order = store.orders(self.path)[0]
+        event = {'event_type': 'PAYMENT.CAPTURE.COMPLETED', 'resource': {
+            'id': 'CAP123', 'supplementary_data': {'related_ids': {'order_id': 'ORDER123'}}}}
+        with patch.object(checkout, 'paypal', return_value={'verification_status': 'SUCCESS'}):
+            for _ in range(2):
+                self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 204)
+            event['resource']['id'] = 'CONFLICT'
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 409)
+        with sqlite3.connect(self.path) as db:
+            rows = db.execute('SELECT kind, count(*) FROM notifications WHERE order_id=? GROUP BY kind ORDER BY kind', (order['id'],)).fetchall()
+        self.assertEqual(rows, [('admin_order_confirmation', 1), ('order_confirmation', 1)])
+        self.assertEqual(store.get_order(self.path, order['id'])['status'], 'paid')
+
     def test_verified_full_refund_webhook_is_idempotent_and_partial_is_blocked(self):
         csrf = self.begin()
         self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token': csrf})

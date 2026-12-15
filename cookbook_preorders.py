@@ -467,7 +467,11 @@ def webhook():
         if not row:
             return '',204
         if row['status'] in ('paid','shipped'):
-            return ('',204) if row['capture_id'] == resource.get('id') else ('',409)
+            if row['capture_id'] == resource.get('id'):
+                current_app.logger.warning('Verified duplicate sandbox capture webhook acknowledged')
+                return '',204
+            current_app.logger.warning('Verified sandbox capture webhook conflicts with recorded capture')
+            return '',409
         reconcile_paid_order(cfg,row['id'])
     except (requests.RequestException,KeyError,ValueError,sqlite3.Error):
         current_app.logger.warning('Sandbox webhook reconciliation needs retry')
