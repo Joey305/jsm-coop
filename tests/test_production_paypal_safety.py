@@ -12,6 +12,20 @@ import cookbook_preorders as checkout
 
 
 class ProductionPayPalSafetyTests(unittest.TestCase):
+    def test_production_admin_identifies_live_orders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / 'prod'; initialize(base)
+            cfg = {'COOKBOOK_PREORDER_MODE':'production', 'JSM_COMMERCE_DB_PATH':str(base/'data'/'commerce.sqlite3'),
+                   'SECRET_KEY':'test-secret', 'TESTING':True}
+            with patch.dict(site.app.config, cfg), patch.dict('os.environ', {'ADMIN_PASSWORD':'strong-test-password'}):
+                client = site.app.test_client()
+                with client.session_transaction() as session: session['admin_logged_in'] = True
+                page = client.get('/admin/cookbook-preorders/')
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(b'Production orders', page.data)
+                self.assertNotIn(b'Sandbox orders', page.data)
+                self.assertNotIn(b'Sandbox shop', page.data)
+
     def test_production_credentials_are_separate_and_checkout_stays_disabled(self):
         values = {'COOKBOOK_PREORDER_MODE':'production', 'JSM_COMMERCE_DB_PATH':'/tmp/nonexistent.sqlite3',
                   'COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID':'sandbox-client', 'COOKBOOK_SANDBOX_PAYPAL_SECRET':'sandbox-secret',
