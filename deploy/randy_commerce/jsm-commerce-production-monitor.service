@@ -1,0 +1,13 @@
+[Unit]
+Description=JSM production commerce health monitor
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/jsm-commerce-production/app
+EnvironmentFile=%h/jsm-commerce-production/config/production.env
+EnvironmentFile=%h/jsm-commerce-production/config/email.env
+ExecStart=%h/jsm-commerce-sandbox/venv/bin/python -m deploy.randy_commerce.monitor
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true

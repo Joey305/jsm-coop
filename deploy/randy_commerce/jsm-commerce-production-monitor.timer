@@ -1,0 +1,10 @@
+[Unit]
+Description=Check JSM production commerce every five minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=jsm-commerce-production-monitor.service
+
+[Install]
+WantedBy=timers.target
