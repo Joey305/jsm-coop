@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from app import app
 
 
@@ -11,11 +12,18 @@ class CookbookPageTests(unittest.TestCase):
         page = client.get("/books/diabetic-diets-2027/")
         assert page.status_code == 200
         assert b"https://www.amazon.com/dp/B0HV9R8RF3" in page.data
-        assert page.data.count(b"Link coming soon") == 2
+        assert page.data.count(b"Ask about preorders") == 2
+        assert b'randy.rove-vernier.ts.net/cookbook-order/' not in page.data
         assert b"Mindful Diabetes does not sell" in page.data
         assert client.get("/books/not-a-book/").status_code == 404
         assert b"/books/diabetic-diets-2027/" in client.get("/sitemap.xml").data
         assert client.get("/book").status_code == 200
+
+    def test_public_checkout_link_requires_explicit_enablement(self):
+        with patch.dict(app.config, {'COOKBOOK_PUBLIC_CHECKOUT_ENABLED': True}):
+            page = app.test_client().get('/books/diabetic-diets-2027/')
+            self.assertEqual(page.data.count(b'randy.rove-vernier.ts.net/cookbook-order/'), 2)
+            self.assertIn(b'$80', page.data)
 
 
     def test_book_preview_and_companion_workflow(self):
