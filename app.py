@@ -4508,14 +4508,15 @@ def admin_login():
                 session['admin_logged_in'] = True
                 session['admin_mfa_verified'] = True
                 return redirect(url_for('admin_dashboard'))
-            username = request.form.get('username', '')
-            password = request.form.get('password', '')
-            if not (hmac.compare_digest(username.encode(), os.getenv('ADMIN_USERNAME', 'admin').encode()) and hmac.compare_digest(password.encode(), os.getenv('ADMIN_PASSWORD', 'change-this-password').encode())):
-                flash('Invalid login.', 'error')
-                return render_template('admin/login.html', title='Admin Login', require_code=False)
             recipient = os.getenv('ADMIN_EMAIL', '').strip()
             if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+', recipient):
                 abort(503)
+            submitted_email = request.form.get('admin_email', '').strip()
+            if not hmac.compare_digest(submitted_email.casefold().encode(), recipient.casefold().encode()):
+                session.clear()
+                session['admin_login_challenge'] = secrets.token_hex(32)
+                flash('If that email is authorized, a six-digit code has been sent.', 'success')
+                return redirect(url_for('admin_login'))
             code = f'{secrets.randbelow(1000000):06d}'
             challenge = secrets.token_hex(32)
             digest = hmac.new(bridge_token.encode(), (challenge + ':' + code).encode(), 'sha256').hexdigest()
@@ -4536,7 +4537,7 @@ def admin_login():
                 abort(503)
             session.clear()
             session['admin_login_challenge'] = challenge
-            flash('A six-digit code was sent to the administrator email.', 'success')
+            flash('If that email is authorized, a six-digit code has been sent.', 'success')
             return redirect(url_for('admin_login'))
         if production:
             expected_csrf=session.get("admin_csrf_token", "")
@@ -4574,7 +4575,8 @@ def admin_login():
             return redirect(url_for("admin_dashboard"))
         flash("Invalid login.", "error")
 
-    return render_template("admin/login.html", title="Admin Login", require_code=bool(session.get('admin_login_challenge')))
+    return render_template("admin/login.html", title="Admin Login", require_code=bool(session.get('admin_login_challenge')),
+        require_email=bool(os.getenv('COMMERCE_BRIDGE_TOKEN') and app.config.get('COOKBOOK_PREORDER_MODE') != 'production'))
 
 @app.route("/admin/media/upload", methods=["POST"])
 @login_required
