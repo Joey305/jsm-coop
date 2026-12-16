@@ -12,6 +12,20 @@ import cookbook_preorders as checkout
 
 
 class ProductionPayPalSafetyTests(unittest.TestCase):
+    def test_controlled_checkout_rejects_another_county(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            store.record_jurisdiction_review(path,'FL','collect_florida','test review')
+            cfg={'mode':'production','database':path,'controlled_test':True}
+            form={'country':'US','state':'FL','name':'Buyer','email':'buyer@example.test',
+                  'line1':'1 Main St','city':'Miami','postal_code':'33101'}
+            with patch.dict(site.app.config, {'COOKBOOK_CONTROLLED_FL_COUNTY':'Miami-Dade'}), \
+                 patch('production_tax.quote',return_value={'jurisdiction':'Broward, FL'}), \
+                 site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
+                result=checkout.submit_cart(cfg, {'paperback':1})
+                self.assertEqual(result.status_code,302)
+            self.assertEqual(store.orders(path)[0]['status'],'cancelled')
+
     def test_production_admin_identifies_live_orders(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / 'prod'; initialize(base)
@@ -73,6 +87,7 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
                 'COOKBOOK_LIVE_PAYPAL_CLIENT_ID':'client','COOKBOOK_LIVE_PAYPAL_SECRET':'secret',
                 'COOKBOOK_LIVE_PAYPAL_WEBHOOK_ID':'webhook','COOKBOOK_LIVE_MERCHANT_ID':'MERCHANT',
                 'COOKBOOK_PRODUCTION_RELEASE_QUALIFIED':'1','COOKBOOK_PRODUCTION_GATE_FILE':str(base/'purchase.gate'),
+                'COOKBOOK_CONTROLLED_TEST':'1','COOKBOOK_CONTROLLED_FL_COUNTY':'Miami-Dade',
                 'COOKBOOK_US_SHIPPING_CENTS':'795','COOKBOOK_SHIPPING_WINDOW':'January',
                 'FLORIDA_ADDRESS_REFERENCE_DB_PATH':'fixture','FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH':'fixture',
                 'SECRET_KEY':'test-secret','SITE_DOMAIN':'https://example.test','TESTING':True}

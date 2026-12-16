@@ -332,6 +332,10 @@ def submit_cart(cfg, items):
                 review=dict(review) if review else None,
                 reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''),
                 reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''))
+            if cfg.get('controlled_test'):
+                county = current_app.config.get('COOKBOOK_CONTROLLED_FL_COUNTY', '').strip()
+                if state != 'FL' or not county or quote.get('jurisdiction') != county + ', FL':
+                    raise production_tax.TaxUnavailable('Verification destination is not approved')
         else:
             quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''), preorder_rate_year=2027)
         store.save_tax_quote(cfg['database'], order['id'], quote)
