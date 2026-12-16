@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% block title %}Orders · JSM Cooperative{% endblock %}
+{% block extra_head %}
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/preorder.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/orders-admin.css') }}">
+<script src="{{ url_for('static', filename='js/orders-admin.js') }}" defer></script>
+{% endblock %}
+{% block content %}
+<main class="po-wrap po-admin orders-workspace">
+  <p class="po-test">LIVE COMMERCE</p><h1>Orders &amp; fulfillment</h1>
+  <p class="orders-intro">Track purchases, record shipments, and manage refunds.</p>
+  <nav class="orders-links"><a href="{{ url_for('admin_dashboard') }}">Command Center</a></nav>
+  {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<p class="po-message" role="status">{{ message }}</p>{% endfor %}{% endwith %}
+  <p>Paperback: {{ inventory.paperback.reserved }} allocated, {{ inventory.paperback.remaining }} remaining · Hardcover: {{ inventory.hardcover.reserved }} allocated, {{ inventory.hardcover.remaining }} remaining</p>
+  <div class="orders-list-header"><div><h2>Orders</h2><p>Up to 500 most recent orders.</p></div><div class="orders-filters"><label>Search orders<input id="orders-search" type="search" placeholder="Name, email, or reference"></label><label>Status<select id="orders-status"><option value="">All statuses</option>{% for status in orders|map(attribute='status')|unique|sort %}<option value="{{ status }}">{{ status|replace('_',' ')|title }}</option>{% endfor %}</select></label></div></div>
+  <p id="orders-no-match" hidden>No orders match these filters.</p>
+  {% for order in orders %}
+  <article class="po-order" data-order-status="{{ order.status }}">
+    <h3>{{ order.status|replace('_',' ')|title }} · {{ order.created_at }}</h3>
+    <p>Reference: {{ order.id }}<br>Customer: {{ order.name }} · {{ order.email }}<br>{% for item in order['items'] %}{{ item.quantity }} × {{ item.product_name }} {{ item.variant_name }}{% if not loop.last %}, {% endif %}{% endfor %}<br>Total: ${{ '%.2f'|format((order.total_cents or 0) / 100) }} · Tax: ${{ '%.2f'|format((order.tax_cents or 0) / 100) }}<br>Shipping window: {{ order.shipping_window }}</p>
+    {% if order.buyer and order.buyer.address %}<p>Shipping to: {{ order.buyer.name }}<br>{{ order.buyer.address.address_line_1 }}{% if order.buyer.address.address_line_2 %}, {{ order.buyer.address.address_line_2 }}{% endif %}<br>{{ order.buyer.address.admin_area_2 }}, {{ order.buyer.address.admin_area_1 }} {{ order.buyer.address.postal_code }} {{ order.buyer.address.country_code }}</p>{% endif %}
+    {% if order.status == 'paid' %}
+    <details><summary>Mark fulfilled</summary><form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="ship"><input type="hidden" name="order_id" value="{{ order.id }}"><label>Carrier<input name="carrier" maxlength="100" required></label><label>Tracking number<input name="tracking" maxlength="100" required></label><button type="submit">Mark shipped</button></form></details>
+    <details><summary>Full refund</summary><p>This refunds the full order through PayPal and queues a confirmation email.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="refund"><input type="hidden" name="order_id" value="{{ order.id }}"><button type="submit" data-confirm-refund="full">Issue full live PayPal refund</button></form></details>
+    {% elif order.status == 'shipped' %}<p>Carrier: {{ order.carrier or 'not supplied' }} · Tracking: {{ order.tracking_number or 'not supplied' }}</p>{% endif %}
+    {% if order.status in ('paid','shipped') %}
+    <details><summary>Partial refund</summary><p>Enter each portion in cents; review the tax amount before submitting.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="partial_refund"><input type="hidden" name="order_id" value="{{ order.id }}"><input type="hidden" name="request_key" value="{{ refund_keys[order.id] }}"><label>Merchandise cents<input type="number" name="merchandise_cents" min="0" value="0" required></label><label>Shipping cents<input type="number" name="shipping_cents" min="0" value="0" required></label><label>Tax cents<input type="number" name="tax_cents" min="0" value="0" required></label><button type="submit" data-confirm-refund="partial">Issue partial refund</button></form></details>
+    {% elif order.status in ('capture_in_progress','payment_uncertain') %}<form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="reconcile"><input type="hidden" name="order_id" value="{{ order.id }}"><button type="submit">Check PayPal payment</button></form>{% endif %}
+  </article>
+  {% else %}<p>No orders yet.</p>{% endfor %}
+</main>
+{% endblock %}

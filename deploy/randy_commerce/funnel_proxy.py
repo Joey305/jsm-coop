@@ -31,7 +31,9 @@ def production_proxy(path):
     checkout = 'books/diabetic-diets-2027/preorder'
     allowed = (path == checkout or path.startswith(checkout + '/') or
                path.startswith('static/') or
-               (path == 'paypal/cookbooks/webhook/' and request.method == 'POST'))
+               (path == 'paypal/cookbooks/webhook/' and request.method == 'POST') or
+               (path == 'internal/commerce/orders/' and request.method in ('GET', 'POST')) or
+               (path in ('internal/commerce/login-attempt/', 'internal/commerce/login-code/') and request.method == 'POST'))
     if not allowed:
         return Response('Not found', status=404, content_type='text/plain')
     excluded = {'host', 'content-length', 'connection', 'transfer-encoding',

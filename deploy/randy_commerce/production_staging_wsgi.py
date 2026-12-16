@@ -20,7 +20,9 @@ def application(environ, start_response):
     if path == '/healthz' and method == 'GET':
         start_response('200 OK', [('Content-Type', 'text/plain'), ('Cache-Control', 'no-store')])
         return [b'production commerce boundary active\n']
-    if path.startswith('/admin') or path.startswith('/api'):
+    if (path == '/internal/commerce/orders/' and method in ('GET', 'POST')) or (path in ('/internal/commerce/login-attempt/', '/internal/commerce/login-code/') and method == 'POST'):
+        return backend(environ, start_response)
+    if path.startswith('/admin') or path.startswith('/api') or path.startswith('/internal'):
         start_response('404 Not Found', [('Content-Type', 'text/plain'), ('Cache-Control', 'no-store')])
         return [b'Not found.\n']
     with app.app_context():

@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import sqlite3
 import requests
-from flask import Blueprint, Response, abort, current_app, flash, redirect, render_template, request, session, stream_with_context, url_for
+from flask import Blueprint, Response, abort, current_app, flash, get_flashed_messages, jsonify, redirect, render_template, request, session, stream_with_context, url_for
 
 import preorder_store as store
 import sandbox_tax
@@ -664,6 +664,158 @@ def admin_access(view):
     return wrapped
 
 
+def run_admin_action(cfg, form):
+    try:
+        if form.get('action')=='limits':
+            store.set_limits(cfg['database'],int(form['paperback_limit']),int(form['hardcover_limit']),int(form['paperback_on_hand']),int(form['hardcover_on_hand']))
+            flash('Preorder limits updated.','success')
+        elif form.get('action')=='release':
+            release_pending_order(cfg,form['order_id'])
+            flash('Unpaid reservation released.','success')
+        elif form.get('action')=='reconcile':
+            reconcile_paid_order(cfg,form['order_id'])
+            flash('Payment verified and order marked paid.','success')
+        elif form.get('action')=='refund':
+            order_id = form['order_id']
+            if cfg['mode'] == 'production':
+                if not provider_ready(cfg): raise ValueError('Payment provider unavailable')
+                original = store.get_order(cfg['database'], order_id)
+                if not original or not original.get('paypal_order_id'): raise ValueError('Order unavailable')
+                remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + original['paypal_order_id'])
+                verified_id, _ = verified_capture(remote, original, cfg)
+                if verified_id != original.get('capture_id'): raise ValueError('Capture does not match')
+            refund = store.begin_refund(cfg['database'], order_id)
+            try:
+                result = paypal(cfg, 'POST', '/v2/payments/captures/' + refund['capture_id'] + '/refund', body={'amount': {'currency_code':'USD','value':money(refund['total_cents'])}}, request_id=order_id.replace('-', '') + '-r')
+                amount = result.get('amount') or {}
+                if result.get('status') != 'COMPLETED' or not result.get('id') or amount.get('currency_code') != 'USD' or amount.get('value') != money(refund['total_cents']):
+                    raise ValueError('Refund requires reconciliation')
+                store.finish_refund(cfg['database'], order_id, result['id'])
+            except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
+                store.uncertain_refund(cfg['database'], order_id)
+                raise ValueError('Refund requires reconciliation')
+            flash('Refund recorded. Inventory remains allocated for review.', 'success')
+        elif form.get('action')=='partial_refund':
+            result = issue_partial_refund(cfg,form['order_id'],form.get('request_key',''),
+                int(form.get('merchandise_cents','0')),int(form.get('shipping_cents','0')),int(form.get('tax_cents','0')))
+            flash('Refund confirmed.' if result['status']=='completed' else 'Refund requires provider reconciliation before any retry.', 'success' if result['status']=='completed' else 'error')
+        elif form.get('action')=='reconcile_partial_refund':
+            reconcile_partial_refund(cfg,form['refund_id'],form.get('provider_refund_id','').strip())
+            flash('Refund verified and recorded.', 'success')
+        elif form.get('action')=='shipping_delay':
+            store.queue_shipping_delay(cfg['database'], form['order_id'], form.get('message', ''), form.get('revised_date', ''), form.get('response_due', ''))
+            flash('Shipping update queued.', 'success')
+        elif form.get('action')=='delay_response':
+            store.record_delay_response(cfg['database'], form['delay_id'], form.get('response', ''), form.get('evidence', ''))
+            flash('Customer response recorded. Cancellation requests require a refund.', 'success')
+        elif form.get('action')=='retry_notification':
+            with store.closing(store.connect(cfg['database'])) as db:
+                columns = {row['name'] for row in db.execute('PRAGMA table_info(notifications)')}
+                reset = ",next_attempt_at=NULL" if 'next_attempt_at' in columns else ''
+                changed = db.execute("UPDATE notifications SET status='pending'" + reset + " WHERE id=? AND status IN ('retry','uncertain')", (int(form['notification_id']),)).rowcount
+                if not changed: raise ValueError('Notification cannot be retried')
+            flash('Notification queued for retry.','success')
+        elif form.get('action')=='ship':
+            store.mark_shipped(cfg['database'],form['order_id'],form.get('tracking',''),form.get('carrier',''))
+            flash('Order marked shipped; confirmation queued.','success')
+        else: abort(400)
+    except (ValueError, KeyError, requests.RequestException, store.InventoryError, sqlite3.Error):
+        flash('The action could not be confirmed. Check the order and PayPal before retrying a refund.', 'error')
+
+
+@bp.route('/internal/commerce/orders/', methods=['GET', 'POST'])
+def internal_orders():
+    """Dedicated server-to-server interface; never accepts browser sessions."""
+    expected = os.environ.get('COMMERCE_BRIDGE_TOKEN', '')
+    supplied = request.headers.get('Authorization', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', expected) or not secrets.compare_digest(supplied, 'Bearer ' + expected):
+        abort(404)
+    cfg = settings()
+    if cfg['mode'] != 'production' or not provider_ready(cfg):
+        abort(503)
+    if request.method == 'GET':
+        try:
+            orders = store.orders(cfg['database'])
+            for order in orders:
+                order['created_at'] = order['created_at'].isoformat()
+            response = jsonify(orders=orders, inventory=store.inventory(cfg['database']))
+        except (sqlite3.Error, RuntimeError):
+            abort(503)
+    else:
+        if not request.is_json or (request.content_length or 0) > 8192:
+            abort(400)
+        form = request.get_json(silent=True)
+        if not isinstance(form, dict) or form.get('action') not in ('ship', 'refund', 'partial_refund', 'reconcile'):
+            abort(400)
+        if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(form.get('order_id', ''))):
+            abort(400)
+        if any(not isinstance(value, str) or len(value) > 200 for value in form.values()):
+            abort(400)
+        if form['action'] == 'partial_refund' and not re.fullmatch(r'[a-f0-9]{32}', form.get('request_key', '')):
+            abort(400)
+        run_admin_action(cfg, form)
+        messages = get_flashed_messages(with_categories=True)
+        response = jsonify(messages=messages)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
+@bp.post('/internal/commerce/login-attempt/')
+def internal_login_attempt():
+    expected = os.environ.get('COMMERCE_BRIDGE_TOKEN', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', expected) or not secrets.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + expected):
+        abort(404)
+    cfg = settings()
+    if cfg['mode'] != 'production' or not os.path.isfile(cfg['database']):
+        abort(503)
+    try:
+        import time
+        with store.closing(store.connect(cfg['database'])) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('DELETE FROM admin_login_attempts WHERE attempted_at < ?', (int(time.time()) - 300,))
+            count = db.execute('SELECT count(*) FROM admin_login_attempts').fetchone()[0]
+            if count >= 10:
+                db.commit()
+                return Response(status=429, headers={'Cache-Control': 'no-store'})
+            db.execute('INSERT INTO admin_login_attempts(attempted_at) VALUES (?)', (int(time.time()),))
+            db.commit()
+    except sqlite3.Error:
+        abort(503)
+    return Response(status=204, headers={'Cache-Control': 'no-store'})
+
+
+@bp.post('/internal/commerce/login-code/')
+def internal_login_code():
+    expected = os.environ.get('COMMERCE_BRIDGE_TOKEN', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', expected) or not secrets.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + expected):
+        abort(404)
+    cfg = settings()
+    body = request.get_json(silent=True)
+    if cfg['mode'] != 'production' or not os.path.isfile(cfg['database']):
+        abort(503)
+    if not isinstance(body, dict) or body.get('action') not in ('create', 'verify') or not re.fullmatch(r'[a-f0-9]{64}', str(body.get('id', ''))) or not re.fullmatch(r'[a-f0-9]{64}', str(body.get('digest', ''))):
+        abort(400)
+    try:
+        import time
+        now = int(time.time())
+        with store.closing(store.connect(cfg['database'])) as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS admin_login_codes (id TEXT PRIMARY KEY, digest TEXT NOT NULL, expires_at INTEGER NOT NULL)')
+            db.execute('DELETE FROM admin_login_codes WHERE expires_at <= ?', (now,))
+            if body['action'] == 'create':
+                db.execute('INSERT INTO admin_login_codes VALUES (?, ?, ?)', (body['id'], body['digest'], now + 300))
+                db.commit()
+                return Response(status=204, headers={'Cache-Control': 'no-store'})
+            row = db.execute('SELECT digest FROM admin_login_codes WHERE id=?', (body['id'],)).fetchone()
+            valid = bool(row and secrets.compare_digest(row['digest'], body['digest']))
+            if valid:
+                db.execute('DELETE FROM admin_login_codes WHERE id=?', (body['id'],))
+            db.commit()
+            return Response(status=204 if valid else 401, headers={'Cache-Control': 'no-store'})
+    except sqlite3.Error:
+        abort(503)
+
+
 @bp.route('/admin/cookbook-preorders/', methods=['GET','POST'])
 @admin_access
 def admin():
@@ -674,62 +826,7 @@ def admin():
         # Reuse the established admin CSRF protection.
         expected=session.get('admin_csrf_token',''); submitted=request.form.get('csrf_token','')
         if not expected or not secrets.compare_digest(expected,submitted): abort(400)
-        try:
-            if request.form.get('action')=='limits':
-                store.set_limits(cfg['database'],int(request.form['paperback_limit']),int(request.form['hardcover_limit']),int(request.form['paperback_on_hand']),int(request.form['hardcover_on_hand']))
-                flash('Preorder limits updated.','success')
-            elif request.form.get('action')=='release':
-                release_pending_order(cfg,request.form['order_id'])
-                flash('Unpaid reservation released.','success')
-            elif request.form.get('action')=='reconcile':
-                reconcile_paid_order(cfg,request.form['order_id'])
-                flash('Payment verified and order marked paid.','success')
-            elif request.form.get('action')=='refund':
-                order_id = request.form['order_id']
-                if cfg['mode'] == 'production':
-                    if not provider_ready(cfg): raise ValueError('Payment provider unavailable')
-                    original = store.get_order(cfg['database'], order_id)
-                    if not original or not original.get('paypal_order_id'): raise ValueError('Order unavailable')
-                    remote = paypal(cfg, 'GET', '/v2/checkout/orders/' + original['paypal_order_id'])
-                    verified_id, _ = verified_capture(remote, original, cfg)
-                    if verified_id != original.get('capture_id'): raise ValueError('Capture does not match')
-                refund = store.begin_refund(cfg['database'], order_id)
-                try:
-                    result = paypal(cfg, 'POST', '/v2/payments/captures/' + refund['capture_id'] + '/refund', body={'amount': {'currency_code':'USD','value':money(refund['total_cents'])}}, request_id=order_id.replace('-', '') + '-r')
-                    amount = result.get('amount') or {}
-                    if result.get('status') != 'COMPLETED' or not result.get('id') or amount.get('currency_code') != 'USD' or amount.get('value') != money(refund['total_cents']):
-                        raise ValueError('Refund requires reconciliation')
-                    store.finish_refund(cfg['database'], order_id, result['id'])
-                except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
-                    store.uncertain_refund(cfg['database'], order_id)
-                    raise ValueError('Refund requires reconciliation')
-                flash('Refund recorded. Inventory remains allocated for review.', 'success')
-            elif request.form.get('action')=='partial_refund':
-                result = issue_partial_refund(cfg,request.form['order_id'],request.form.get('request_key',''),
-                    int(request.form.get('merchandise_cents','0')),int(request.form.get('shipping_cents','0')),int(request.form.get('tax_cents','0')))
-                flash('Refund confirmed.' if result['status']=='completed' else 'Refund requires provider reconciliation before any retry.', 'success' if result['status']=='completed' else 'error')
-            elif request.form.get('action')=='reconcile_partial_refund':
-                reconcile_partial_refund(cfg,request.form['refund_id'],request.form.get('provider_refund_id','').strip())
-                flash('Refund verified and recorded.', 'success')
-            elif request.form.get('action')=='shipping_delay':
-                store.queue_shipping_delay(cfg['database'], request.form['order_id'], request.form.get('message', ''), request.form.get('revised_date', ''), request.form.get('response_due', ''))
-                flash('Shipping update queued.', 'success')
-            elif request.form.get('action')=='delay_response':
-                store.record_delay_response(cfg['database'], request.form['delay_id'], request.form.get('response', ''), request.form.get('evidence', ''))
-                flash('Customer response recorded. Cancellation requests require a refund.', 'success')
-            elif request.form.get('action')=='retry_notification':
-                with store.closing(store.connect(cfg['database'])) as db:
-                    columns = {row['name'] for row in db.execute('PRAGMA table_info(notifications)')}
-                    reset = ",next_attempt_at=NULL" if 'next_attempt_at' in columns else ''
-                    changed = db.execute("UPDATE notifications SET status='pending'" + reset + " WHERE id=? AND status IN ('retry','uncertain')", (int(request.form['notification_id']),)).rowcount
-                    if not changed: raise ValueError('Notification cannot be retried')
-                flash('Notification queued for retry.','success')
-            elif request.form.get('action')=='ship':
-                store.mark_shipped(cfg['database'],request.form['order_id'],request.form.get('tracking',''),request.form.get('carrier',''))
-                flash('Order marked shipped; confirmation queued.','success')
-            else: abort(400)
-        except (ValueError, KeyError, requests.RequestException, store.InventoryError, sqlite3.Error):
-            flash('The change could not be saved. Check limits, physical stock, and order status.','error')
+        run_admin_action(cfg, request.form)
         return redirect(url_for('cookbook_preorders.admin'))
     try:
         with store.closing(store.connect(cfg['database'])) as db:

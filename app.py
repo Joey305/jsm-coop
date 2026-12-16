@@ -21,6 +21,11 @@ from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 from werkzeug.utils import secure_filename
 import mimetypes
+import requests
+import secrets
+import smtplib
+import ssl
+from email.message import EmailMessage
 
 
 from dotenv import load_dotenv
@@ -1030,7 +1035,7 @@ def get_post(slug):
 def login_required(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        if not session.get("admin_logged_in"):
+        if not session.get("admin_logged_in") or (os.getenv('COMMERCE_BRIDGE_TOKEN') and not session.get('admin_mfa_verified')):
             flash("Please log in first.", "warning")
             return redirect(url_for("admin_login"))
 
@@ -4426,10 +4431,120 @@ def admin_dashboard():
     return render_template("admin/dashboard.html", title="Command Center", dashboard=dashboard, admin_user=admin_user)
 
 
+@app.route('/admin/orders/', methods=['GET', 'POST'])
+@login_required
+def admin_orders():
+    token = os.getenv('COMMERCE_BRIDGE_TOKEN', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', token) or not os.getenv('ADMIN_EMAIL') or not app.config['SESSION_COOKIE_SECURE']:
+        return render_template('admin/orders_unavailable.html'), 503
+    endpoint = 'https://randy.rove-vernier.ts.net/cookbook-order/internal/commerce/orders/'
+    headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
+    if request.method == 'POST':
+        validate_admin_csrf()
+        action = request.form.get('action', '')
+        if action not in ('ship', 'refund', 'partial_refund', 'reconcile'):
+            abort(400)
+        fields = ('action', 'order_id', 'carrier', 'tracking', 'merchandise_cents', 'shipping_cents', 'tax_cents', 'request_key')
+        payload = {key: request.form[key] for key in fields if key in request.form}
+        try:
+            remote = requests.post(endpoint, headers=headers, json=payload, timeout=65, allow_redirects=False)
+            if remote.status_code != 200:
+                flash('The request could not be confirmed. Check PayPal and the order before retrying.', 'error')
+            else:
+                for category, message in remote.json().get('messages', []):
+                    flash(message, category)
+        except (requests.RequestException, ValueError, TypeError):
+            flash('The result is uncertain. Check PayPal and the order before retrying.', 'error')
+        return redirect(url_for('admin_orders'))
+    try:
+        remote = requests.get(endpoint, headers=headers, timeout=15, allow_redirects=False)
+        if remote.status_code != 200:
+            raise ValueError('Commerce service unavailable')
+        data = remote.json()
+        orders = data['orders']
+        if not isinstance(orders, list):
+            raise ValueError('Invalid orders response')
+        response = app.make_response(render_template('admin/orders.html', orders=orders,
+            inventory=data['inventory'], refund_keys={o['id']: uuid.uuid4().hex for o in orders}))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return render_template('admin/orders_unavailable.html'), 503
+
+
 @app.route("/admin/login", methods=["GET", "POST"])
 def admin_login():
+    if request.method == 'GET' and request.args.get('restart') == '1':
+        session.pop('admin_login_challenge', None)
+        return redirect(url_for('admin_login'))
     if request.method == "POST":
         production = app.config.get("COOKBOOK_PREORDER_MODE") == "production"
+        bridge_token = os.getenv('COMMERCE_BRIDGE_TOKEN', '')
+        if bridge_token and not production:
+            validate_admin_csrf()
+            if not re.fullmatch(r'[a-f0-9]{64}', bridge_token) or not app.config['SESSION_COOKIE_SECURE']:
+                abort(503)
+            try:
+                throttle = requests.post('https://randy.rove-vernier.ts.net/cookbook-order/internal/commerce/login-attempt/',
+                    headers={'Authorization': 'Bearer ' + bridge_token}, timeout=10, allow_redirects=False)
+                if throttle.status_code == 429:
+                    abort(429)
+                if throttle.status_code != 204:
+                    abort(503)
+            except requests.RequestException:
+                abort(503)
+            bridge_headers = {'Authorization': 'Bearer ' + bridge_token}
+            bridge_url = 'https://randy.rove-vernier.ts.net/cookbook-order/internal/commerce/login-code/'
+            challenge = session.get('admin_login_challenge', '')
+            if challenge:
+                code = request.form.get('login_code', '')
+                if not re.fullmatch(r'[0-9]{6}', code):
+                    flash('Enter the six-digit code.', 'error')
+                    return render_template('admin/login.html', title='Admin Login', require_code=True)
+                digest = hmac.new(bridge_token.encode(), (challenge + ':' + code).encode(), 'sha256').hexdigest()
+                try:
+                    verified = requests.post(bridge_url, headers=bridge_headers, json={'action': 'verify', 'id': challenge, 'digest': digest}, timeout=10, allow_redirects=False)
+                except requests.RequestException:
+                    abort(503)
+                if verified.status_code == 401:
+                    flash('The code is invalid or has expired. Start again if needed.', 'error')
+                    return render_template('admin/login.html', title='Admin Login', require_code=True)
+                if verified.status_code != 204:
+                    abort(503)
+                session.clear()
+                session['admin_logged_in'] = True
+                session['admin_mfa_verified'] = True
+                return redirect(url_for('admin_dashboard'))
+            username = request.form.get('username', '')
+            password = request.form.get('password', '')
+            if not (hmac.compare_digest(username.encode(), os.getenv('ADMIN_USERNAME', 'admin').encode()) and hmac.compare_digest(password.encode(), os.getenv('ADMIN_PASSWORD', 'change-this-password').encode())):
+                flash('Invalid login.', 'error')
+                return render_template('admin/login.html', title='Admin Login', require_code=False)
+            recipient = os.getenv('ADMIN_EMAIL', '').strip()
+            if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+', recipient):
+                abort(503)
+            code = f'{secrets.randbelow(1000000):06d}'
+            challenge = secrets.token_hex(32)
+            digest = hmac.new(bridge_token.encode(), (challenge + ':' + code).encode(), 'sha256').hexdigest()
+            try:
+                created = requests.post(bridge_url, headers=bridge_headers, json={'action': 'create', 'id': challenge, 'digest': digest}, timeout=10, allow_redirects=False)
+                if created.status_code != 204:
+                    abort(503)
+                message = EmailMessage()
+                message['Subject'] = 'Your JSM admin sign-in code'
+                message['From'] = os.environ['COMMERCE_MAIL_FROM']
+                message['To'] = recipient
+                message.set_content('Your JSM admin sign-in code is ' + code + '. It expires in five minutes. If you did not request it, ignore this message.')
+                with smtplib.SMTP(os.environ['COMMERCE_SMTP_HOST'], int(os.environ['COMMERCE_SMTP_PORT']), timeout=15) as smtp:
+                    smtp.ehlo(); smtp.starttls(context=ssl.create_default_context()); smtp.ehlo()
+                    smtp.login(os.environ['COMMERCE_SMTP_USERNAME'], os.environ['COMMERCE_SMTP_PASSWORD'])
+                    smtp.send_message(message)
+            except (requests.RequestException, OSError, ValueError, KeyError, smtplib.SMTPException):
+                abort(503)
+            session.clear()
+            session['admin_login_challenge'] = challenge
+            flash('A six-digit code was sent to the administrator email.', 'success')
+            return redirect(url_for('admin_login'))
         if production:
             expected_csrf=session.get("admin_csrf_token", "")
             supplied_csrf=request.form.get("csrf_token", "")
@@ -4460,13 +4575,13 @@ def admin_login():
         if production and (expected_pass == 'change-this-password' or not app.secret_key or app.secret_key == 'dev-change-me'):
             valid = False
         if valid:
-            if production: session.clear()
+            if production or bridge_token: session.clear()
             session["admin_logged_in"] = True
             flash("Welcome back.", "success")
             return redirect(url_for("admin_dashboard"))
         flash("Invalid login.", "error")
 
-    return render_template("admin/login.html", title="Admin Login")
+    return render_template("admin/login.html", title="Admin Login", require_code=bool(session.get('admin_login_challenge')))
 
 @app.route("/admin/media/upload", methods=["POST"])
 @login_required

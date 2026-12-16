@@ -8,10 +8,16 @@
     <p class="eyebrow">Admin</p>
     <h1>JSM Command Center</h1>
     <form method="post">
-      {% if config.COOKBOOK_PREORDER_MODE == 'production' %}<input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">{% endif %}
-      <label>Username<input name="username" required></label>
-      <label>Password<input type="password" name="password" required></label>
+      <input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}">
+      {% if require_code %}
+      <label>Email verification code<input name="login_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
+      <button class="btn btn-primary" type="submit">Verify and sign in</button>
+      <p><a href="{{ url_for('admin_login', restart=1) }}">Start sign-in again</a></p>
+      {% else %}
+      <label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
       <button class="btn btn-primary" type="submit">Log In</button>
+      {% endif %}
     </form>
   </div>
 </section>
