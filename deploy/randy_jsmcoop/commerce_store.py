@@ -89,7 +89,7 @@ def catalog(path):
             JOIN products p ON p.id=v.product_id WHERE v.active=1 AND p.active=1 ORDER BY v.sku''')]
 
 
-def reserve(path, items, customer, now=None, *, idempotency_key=None):
+def reserve(path, items, customer, now=None, *, idempotency_key=None, controlled=False):
     if not isinstance(items, dict) or not items or len(items) > 50:
         raise ValueError('Select at least one product')
     if any(not isinstance(sku, str) or type(q) is not int or not 1 <= q <= 100 for sku, q in items.items()):
@@ -118,6 +118,13 @@ def reserve(path, items, customer, now=None, *, idempotency_key=None):
                     return result
             marker_exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deployment_identity'").fetchone()
             is_production = bool(marker_exists and db.execute("SELECT 1 FROM deployment_identity WHERE environment='production'").fetchone())
+            if controlled:
+                if not is_production or items != {'paperback': 1}:
+                    raise Conflict('Controlled checkout is unavailable.')
+                db.execute('CREATE TABLE IF NOT EXISTS controlled_purchase_slot (slot INTEGER PRIMARY KEY CHECK(slot=1), order_id TEXT NOT NULL UNIQUE)')
+                if db.execute('SELECT 1 FROM controlled_purchase_slot WHERE slot=1').fetchone():
+                    raise Conflict('The verification purchase has already been reserved.')
+                db.execute('INSERT INTO controlled_purchase_slot VALUES (1,?)', (order_id,))
             if is_production:
                 state = address['state'].strip().upper()
                 review = db.execute('SELECT policy FROM jurisdiction_reviews WHERE state=?', (state,)).fetchone()

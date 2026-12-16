@@ -42,6 +42,7 @@ def settings():
         'merchant_id': config.get('COOKBOOK_LIVE_MERCHANT_ID', '') if mode == 'production' else '',
         'release_qualified': config.get('COOKBOOK_PRODUCTION_RELEASE_QUALIFIED', '') == '1',
         'purchase_gate_file': config.get('COOKBOOK_PRODUCTION_GATE_FILE', ''),
+        'controlled_test': config.get('COOKBOOK_CONTROLLED_TEST', '') == '1',
         'us_shipping': cents('COOKBOOK_US_SHIPPING_CENTS'),
         'ca_shipping': cents('COOKBOOK_CA_SHIPPING_CENTS'),
         'ca_additional': cents('COOKBOOK_CA_ADDITIONAL_CENTS'),
@@ -320,7 +321,9 @@ def submit_cart(cfg, items):
     state = request.form.get('state', '').strip().upper()
     if state not in dict(US_STATES): raise ValueError('Choose a valid U.S. state.')
     customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':state, 'postal_code':request.form.get('postal_code',''), 'country':country}}
-    order=store.create_cart_reservation(cfg['database'],items,customer)
+    if cfg['mode'] == 'production' and cfg.get('controlled_test') and items != {'paperback': 1}:
+        raise ValueError('This verification checkout permits one paperback.')
+    order=store.create_cart_reservation(cfg['database'],items,customer, controlled=cfg['mode'] == 'production' and cfg.get('controlled_test', False))
     try:
         if cfg['mode'] == 'production':
             with store.closing(store.connect(cfg['database'])) as db:

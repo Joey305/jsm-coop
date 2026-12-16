@@ -508,8 +508,8 @@ def deliver_notification(path, notification_id, transport):
         db.execute("UPDATE notifications SET status='sent' WHERE id=? AND status='sending'",(notification_id,))
 
 
-def create_cart_reservation(path, items, customer):
-    reservation = commerce.reserve(path, items, customer)
+def create_cart_reservation(path, items, customer, *, controlled=False):
+    reservation = commerce.reserve(path, items, customer, controlled=controlled)
     return get_order(path, reservation['id'])
 
 

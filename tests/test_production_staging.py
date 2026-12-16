@@ -1,4 +1,6 @@
 import unittest
+import base64
+import hashlib
 from unittest.mock import patch
 import deploy.randy_commerce.production_staging_wsgi as staging
 from werkzeug.test import Client
@@ -27,6 +29,24 @@ class ProductionStagingTests(unittest.TestCase):
             self.assertEqual(client.post('/paypal/cookbooks/webhook/').status_code,204)
             self.assertEqual(client.get('/books/diabetic-diets-2027/preorder/complete/').status_code,204)
             self.assertEqual(client.get('/admin/login').status_code,404)
+
+    def test_controlled_checkout_requires_owner_secret_but_webhook_does_not(self):
+        client = Client(application, Response)
+        password = 'test-password-' * 4
+        header = 'Basic ' + base64.b64encode(('owner:' + password).encode()).decode()
+        def backend(environ, start_response):
+            start_response('204 No Content', []); return [b'']
+        with patch.object(staging.checkout, 'settings', return_value={'mode':'production','controlled_test':True}), \
+             patch.object(staging.checkout, 'provider_ready', return_value=True), \
+             patch.object(staging.checkout, 'ready', return_value=True), \
+             patch.dict(staging.app.config, {'COOKBOOK_CONTROLLED_PASSWORD_SHA256':hashlib.sha256(password.encode()).hexdigest()}), \
+             patch.object(staging, 'backend', side_effect=backend):
+            url = '/books/diabetic-diets-2027/preorder/'
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(client.get(url, headers={'Authorization': header}).status_code, 204)
+            self.assertEqual(client.post('/paypal/cookbooks/webhook/').status_code, 204)
+            with patch.dict(staging.app.config, {'COOKBOOK_CONTROLLED_PASSWORD_SHA256':''}):
+                self.assertEqual(client.get(url, headers={'Authorization': header}).status_code, 401)
 
 
 if __name__ == '__main__': unittest.main()

@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from deploy.randy_commerce.init_production_staging import initialize
 from deploy.randy_jsmcoop import commerce_store
@@ -25,6 +26,31 @@ class ProductionControlTests(unittest.TestCase):
             db.execute("INSERT INTO jurisdiction_reviews VALUES ('FL','collect_florida','test review','2026-12-01')")
         order = commerce_store.reserve(self.path, {'paperback':1}, CUSTOMER)
         self.assertEqual(order['subtotal_cents'], 3299)
+
+    def test_controlled_reservation_is_single_and_survives_cancellation(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO jurisdiction_reviews VALUES ('FL','collect_florida','test review','2026-12-01')")
+        with self.assertRaises(commerce_store.Conflict):
+            commerce_store.reserve(self.path, {'paperback': 2}, CUSTOMER, controlled=True)
+        order = commerce_store.reserve(self.path, {'paperback': 1}, CUSTOMER, controlled=True)
+        store.cancel_unissued(self.path, order['id'])
+        with self.assertRaises(commerce_store.Conflict):
+            commerce_store.reserve(self.path, {'paperback': 1}, CUSTOMER, controlled=True)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM controlled_purchase_slot').fetchone()[0], 1)
+            self.assertEqual(db.execute('SELECT count(*) FROM orders').fetchone()[0], 1)
+
+    def test_controlled_reservation_is_atomic_between_simultaneous_requests(self):
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO jurisdiction_reviews VALUES ('FL','collect_florida','test review','2026-12-01')")
+        def reserve(_):
+            try:
+                commerce_store.reserve(self.path, {'paperback': 1}, CUSTOMER, controlled=True)
+                return 'reserved'
+            except commerce_store.Conflict:
+                return 'blocked'
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(list(pool.map(reserve, range(2))), ['reserved', 'blocked'])
 
     def test_external_sales_count_against_campaign_and_cannot_be_removed(self):
         with sqlite3.connect(self.path) as db:
