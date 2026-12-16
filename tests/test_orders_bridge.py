@@ -125,6 +125,22 @@ class OrdersBridgeTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertEqual(get.call_count, 2)
 
+    def test_pending_refund_shows_status_and_disables_duplicate_actions(self):
+        order = {'id':'c89e3c68-50ac-4cfd-9477-d622b4cddd91','status':'paid','created_at':'2026-12-16',
+            'name':'Test','email':'test@example.test','items':[],'total_cents':4381,'tax_cents':287,
+            'shipping_window':'January','buyer':None,'refund':{'status':'pending','provider_refund_id':'REF123'}}
+        response=Mock(status_code=200)
+        response.json.return_value={'orders':[order],'inventory':{'paperback':{'reserved':1,'remaining':99},'hardcover':{'reserved':0,'remaining':25}}}
+        with patch.dict(os.environ, {'ADMIN_EMAIL':'owner@example.test'}), patch.dict(site.app.config, {'SESSION_COOKIE_SECURE':True}):
+            with self.client.session_transaction() as session:
+                session['admin_logged_in']=True; session['admin_mfa_verified']=True
+            with patch.object(site.requests,'get',return_value=response): page=self.client.get('/admin/orders/')
+        self.assertEqual(page.status_code,200)
+        self.assertIn(b'Refund pending with PayPal',page.data)
+        self.assertIn(b'Check refund status',page.data)
+        self.assertNotIn(b'Issue full live PayPal refund',page.data)
+        self.assertNotIn(b'Mark shipped',page.data)
+
     def test_email_login_requires_authorized_email_and_valid_code(self):
         response = Mock(status_code=204)
         smtp = MagicMock()

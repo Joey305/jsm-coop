@@ -224,6 +224,44 @@ class CheckoutTests(unittest.TestCase):
             store.finish_refund(self.path, order['id'], 'REF123')
             self.assertEqual(store.inventory(self.path)['hardcover']['remaining'], 24)
 
+    def test_pending_refund_is_not_repeated_and_completes_after_paypal_verification(self):
+        import sqlite3
+        csrf = self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/', data={'csrf_token':csrf})
+        order = store.orders(self.path)[0]
+        result = {'id':'REFPENDING','status':'PENDING','amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])}}
+        with patch.object(checkout,'paypal',return_value=result), patch.dict(os.environ,{'ADMIN_PASSWORD':'sandbox-password'}):
+            with self.client.session_transaction() as session:
+                session['admin_logged_in']=True; session['admin_csrf_token']='admin-token'
+            data={'action':'refund','order_id':order['id'],'csrf_token':'admin-token'}
+            self.client.post('/admin/cookbook-preorders/',data=data)
+            self.client.post('/admin/cookbook-preorders/',data=data)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT status,provider_refund_id FROM refunds').fetchone(),('pending','REFPENDING'))
+            self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE kind='refund_confirmation'").fetchone()[0],0)
+        with self.assertRaises(ValueError): store.mark_shipped(self.path,order['id'],'TEST','TEST')
+        result.update(status='COMPLETED',links=[{'rel':'up','href':'https://api.sandbox.paypal.com/v2/payments/captures/CAP123'}])
+        with site.app.app_context(), patch.object(checkout,'paypal',return_value=result):
+            self.assertEqual(checkout.reconcile_full_refund(checkout.settings(),order['id']),'completed')
+        self.assertEqual(store.get_order(self.path,order['id'])['status'],'refunded')
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute('SELECT status FROM refunds').fetchone()[0],'completed')
+            self.assertEqual(db.execute("SELECT count(*) FROM notifications WHERE kind='refund_confirmation'").fetchone()[0],1)
+
+    def test_pending_refund_completes_from_verified_webhook(self):
+        csrf = self.begin()
+        self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})
+        order = store.orders(self.path)[0]
+        store.begin_refund(self.path,order['id'])
+        store.pending_refund(self.path,order['id'],'REFPENDING')
+        event={'event_type':'PAYMENT.CAPTURE.REFUNDED','resource':{'id':'REFPENDING','status':'COMPLETED',
+            'amount':{'currency_code':'USD','value':checkout.money(order['total_cents'])},
+            'links':[{'rel':'up','href':'https://api.sandbox.paypal.com/v2/payments/captures/CAP123'}]}}
+        with patch.object(checkout,'paypal',return_value={'verification_status':'SUCCESS'}):
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/',json=event).status_code,204)
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/',json=event).status_code,204)
+        self.assertEqual(store.get_order(self.path,order['id'])['status'],'refunded')
+
     def test_admin_refund_is_durable_and_does_not_restock(self):
         import sqlite3
         csrf=self.begin()

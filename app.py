@@ -4442,7 +4442,7 @@ def admin_orders():
     if request.method == 'POST':
         validate_admin_csrf()
         action = request.form.get('action', '')
-        if action not in ('ship', 'refund', 'partial_refund', 'reconcile'):
+        if action not in ('ship', 'refund', 'partial_refund', 'reconcile', 'check_refund'):
             abort(400)
         fields = ('action', 'order_id', 'carrier', 'tracking', 'merchandise_cents', 'shipping_cents', 'tax_cents', 'request_key')
         payload = {key: request.form[key] for key in fields if key in request.form}

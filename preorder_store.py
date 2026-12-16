@@ -192,6 +192,8 @@ def mark_shipped(path, order_id, tracking, carrier=''):
             row = db.execute("SELECT status FROM orders WHERE id=?", (str(order_id),)).fetchone()
             if not row or row['status'] != 'paid' or db.execute('SELECT 1 FROM fulfillment WHERE order_id=?',(str(order_id),)).fetchone():
                 raise ValueError('Only unshipped paid orders can be shipped')
+            if db.execute("SELECT 1 FROM refunds WHERE order_id=? AND status IN ('in_progress','uncertain','pending')", (str(order_id),)).fetchone():
+                raise ValueError('A refund is awaiting resolution')
             if db.execute("SELECT 1 FROM shipping_delays WHERE order_id=? AND status != 'consented'", (str(order_id),)).fetchone():
                 raise ValueError('A delay response or cancellation remains unresolved')
             for item in db.execute('SELECT sku,quantity FROM order_items WHERE order_id=?',(str(order_id),)).fetchall():
@@ -331,7 +333,7 @@ def finish_refund(path, order_id, refund_id):
     with closing(connect(path)) as db:
         db.execute('BEGIN IMMEDIATE')
         try:
-            changed = db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=? AND status IN ('in_progress','uncertain')", (refund_id, str(order_id))).rowcount
+            changed = db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=? AND status IN ('in_progress','uncertain','pending') AND (provider_refund_id IS NULL OR provider_refund_id=?)", (refund_id, str(order_id), refund_id)).rowcount
             if changed != 1:
                 prior = db.execute("SELECT provider_refund_id FROM refunds WHERE order_id=? AND status='completed'", (str(order_id),)).fetchone()
                 if not prior or prior['provider_refund_id'] != refund_id: raise ValueError('Refund is not in progress')
@@ -360,7 +362,7 @@ def record_verified_full_refund(path, capture_id, refund_id, amount_cents):
                 if existing['provider_refund_id'] != refund_id: raise ValueError('Conflicting refund')
                 db.commit()
                 return True
-            if existing and (existing['status'] not in ('in_progress', 'uncertain') or existing['amount_cents'] != amount_cents):
+            if existing and (existing['status'] not in ('in_progress', 'uncertain', 'pending') or existing['amount_cents'] != amount_cents or (existing['provider_refund_id'] and existing['provider_refund_id'] != refund_id)):
                 raise ValueError('Refund requires manual reconciliation')
             if existing:
                 db.execute("UPDATE refunds SET status='completed',provider_refund_id=? WHERE order_id=?", (refund_id,row['id']))
@@ -463,6 +465,15 @@ def known_partial_refund(path, capture_id, provider_id, amount_cents):
 def uncertain_refund(path, order_id):
     with closing(connect(path)) as db:
         db.execute("UPDATE refunds SET status='uncertain' WHERE order_id=? AND status='in_progress'", (str(order_id),))
+
+
+def pending_refund(path, order_id, provider_id):
+    if not re.fullmatch(r'[A-Za-z0-9]{1,100}', provider_id or ''):
+        raise ValueError('Invalid PayPal refund ID')
+    with closing(connect(path)) as db:
+        changed = db.execute("UPDATE refunds SET status='pending',provider_refund_id=? WHERE order_id=? AND status IN ('in_progress','uncertain','pending') AND (provider_refund_id IS NULL OR provider_refund_id=?)", (provider_id,str(order_id),provider_id)).rowcount
+        if changed != 1:
+            raise ValueError('Refund requires reconciliation')
 
 
 def save_tax_quote(path, order_id, quote):

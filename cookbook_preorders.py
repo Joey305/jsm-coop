@@ -637,6 +637,29 @@ def reconcile_partial_refund(cfg, refund_id, provider_id):
     store.finish_partial_refund(cfg['database'],refund_id,provider_id)
 
 
+def reconcile_full_refund(cfg, order_id):
+    with store.closing(store.connect(cfg['database'])) as db:
+        row = db.execute("SELECT r.status,r.amount_cents,r.provider_refund_id,p.capture_id FROM refunds r JOIN payments p ON p.order_id=r.order_id WHERE r.order_id=?", (order_id,)).fetchone()
+    if not row or row['status'] not in ('pending', 'uncertain') or not re.fullmatch(r'[A-Za-z0-9]{1,100}', row['provider_refund_id'] or ''):
+        raise ValueError('Refund requires manual review')
+    result = paypal(cfg, 'GET', '/v2/payments/refunds/' + row['provider_refund_id'])
+    amount = result.get('amount') or {}
+    links = [x.get('href', '') for x in result.get('links', []) if x.get('rel') == 'up']
+    allowed = ('api-m.sandbox.paypal.com', 'api.sandbox.paypal.com') if cfg['mode'] == 'sandbox' else ('api-m.paypal.com', 'api.paypal.com')
+    parsed = urlparse(links[0]) if len(links) == 1 else None
+    if (result.get('id') != row['provider_refund_id'] or amount.get('currency_code') != 'USD' or amount.get('value') != money(row['amount_cents']) or
+            not parsed or parsed.scheme != 'https' or parsed.hostname not in allowed or parsed.username or parsed.password or parsed.port not in (None,443) or
+            parsed.path != '/v2/payments/captures/' + row['capture_id']):
+        raise ValueError('PayPal refund does not match the recorded payment')
+    if result.get('status') == 'PENDING':
+        store.pending_refund(cfg['database'], order_id, row['provider_refund_id'])
+        return 'pending'
+    if result.get('status') == 'COMPLETED':
+        store.record_verified_full_refund(cfg['database'], row['capture_id'], row['provider_refund_id'], row['amount_cents'])
+        return 'completed'
+    raise ValueError('PayPal refund needs review')
+
+
 def release_pending_order(cfg, order_id):
     """Release only after checking PayPal; never release an uncertain capture."""
     if not provider_ready(cfg):
@@ -688,13 +711,19 @@ def run_admin_action(cfg, form):
             try:
                 result = paypal(cfg, 'POST', '/v2/payments/captures/' + refund['capture_id'] + '/refund', body={'amount': {'currency_code':'USD','value':money(refund['total_cents'])}}, request_id=order_id.replace('-', '') + '-r')
                 amount = result.get('amount') or {}
-                if result.get('status') != 'COMPLETED' or not result.get('id') or amount.get('currency_code') != 'USD' or amount.get('value') != money(refund['total_cents']):
+                if result.get('status') not in ('PENDING','COMPLETED') or not re.fullmatch(r'[A-Za-z0-9]{1,100}',result.get('id','')) or amount.get('currency_code') != 'USD' or amount.get('value') != money(refund['total_cents']):
                     raise ValueError('Refund requires reconciliation')
-                store.finish_refund(cfg['database'], order_id, result['id'])
+                if result['status'] == 'PENDING':
+                    store.pending_refund(cfg['database'], order_id, result['id'])
+                else:
+                    store.finish_refund(cfg['database'], order_id, result['id'])
             except (requests.RequestException, KeyError, ValueError, sqlite3.Error):
                 store.uncertain_refund(cfg['database'], order_id)
                 raise ValueError('Refund requires reconciliation')
-            flash('Refund recorded. Inventory remains allocated for review.', 'success')
+            flash('Refund pending with PayPal.' if result['status'] == 'PENDING' else 'Refund recorded. Inventory remains allocated for review.', 'success')
+        elif form.get('action')=='check_refund':
+            status = reconcile_full_refund(cfg, form['order_id'])
+            flash('Refund is still pending with PayPal.' if status == 'pending' else 'PayPal confirmed the refund.', 'success')
         elif form.get('action')=='partial_refund':
             result = issue_partial_refund(cfg,form['order_id'],form.get('request_key',''),
                 int(form.get('merchandise_cents','0')),int(form.get('shipping_cents','0')),int(form.get('tax_cents','0')))
@@ -736,8 +765,11 @@ def internal_orders():
     if request.method == 'GET':
         try:
             orders = store.orders(cfg['database'])
+            with store.closing(store.connect(cfg['database'])) as db:
+                refunds = {row['order_id']: dict(row) for row in db.execute('SELECT order_id,status,provider_refund_id FROM refunds')}
             for order in orders:
                 order['created_at'] = order['created_at'].isoformat()
+                order['refund'] = refunds.get(order['id'])
             response = jsonify(orders=orders, inventory=store.inventory(cfg['database']))
         except (sqlite3.Error, RuntimeError):
             abort(503)
@@ -745,7 +777,7 @@ def internal_orders():
         if not request.is_json or (request.content_length or 0) > 8192:
             abort(400)
         form = request.get_json(silent=True)
-        if not isinstance(form, dict) or form.get('action') not in ('ship', 'refund', 'partial_refund', 'reconcile'):
+        if not isinstance(form, dict) or form.get('action') not in ('ship', 'refund', 'partial_refund', 'reconcile', 'check_refund'):
             abort(400)
         if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(form.get('order_id', ''))):
             abort(400)
