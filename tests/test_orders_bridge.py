@@ -112,6 +112,19 @@ class OrdersBridgeTests(unittest.TestCase):
         for text in (b'Test Buyer', b'43.81', b'Mark shipped', b'Issue full live PayPal refund'):
             self.assertIn(text, page.data)
 
+    def test_orders_read_retries_transient_timeout(self):
+        response = Mock(status_code=200)
+        response.json.return_value = {'orders': [], 'inventory': {'paperback': {'reserved': 0, 'remaining': 100},
+            'hardcover': {'reserved': 0, 'remaining': 25}}}
+        with patch.dict(os.environ, {'ADMIN_EMAIL': 'owner@example.test'}), patch.dict(site.app.config, {'SESSION_COOKIE_SECURE': True}):
+            with self.client.session_transaction() as session:
+                session['admin_logged_in'] = True
+                session['admin_mfa_verified'] = True
+            with patch.object(site.requests, 'get', side_effect=[site.requests.Timeout(), response]) as get:
+                page = self.client.get('/admin/orders/')
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(get.call_count, 2)
+
     def test_email_login_requires_authorized_email_and_valid_code(self):
         response = Mock(status_code=204)
         smtp = MagicMock()

@@ -4457,8 +4457,13 @@ def admin_orders():
             flash('The result is uncertain. Check PayPal and the order before retrying.', 'error')
         return redirect(url_for('admin_orders'))
     try:
-        remote = requests.get(endpoint, headers=headers, timeout=15, allow_redirects=False)
+        try:
+            remote = requests.get(endpoint, headers=headers, timeout=15, allow_redirects=False)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            app.logger.warning('Orders service read failed (%s); retrying once', type(exc).__name__)
+            remote = requests.get(endpoint, headers=headers, timeout=15, allow_redirects=False)
         if remote.status_code != 200:
+            app.logger.warning('Orders service returned HTTP %s', remote.status_code)
             raise ValueError('Commerce service unavailable')
         data = remote.json()
         orders = data['orders']
@@ -4468,7 +4473,8 @@ def admin_orders():
             inventory=data['inventory'], refund_keys={o['id']: uuid.uuid4().hex for o in orders}))
         response.headers['Cache-Control'] = 'no-store'
         return response
-    except (requests.RequestException, ValueError, KeyError, TypeError):
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        app.logger.warning('Orders page unavailable (%s)', type(exc).__name__)
         return render_template('admin/orders_unavailable.html'), 503
 
 
