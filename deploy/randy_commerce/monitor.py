@@ -12,6 +12,20 @@ from email.message import EmailMessage
 from pathlib import Path
 
 
+def health_ok():
+    # A service can be active while its worker is still starting after a restart.
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:8801/healthz', timeout=5) as response:
+                if response.status == 200:
+                    return True
+        except Exception:
+            pass
+        if attempt < 2:
+            time.sleep(2)
+    return False
+
+
 def database_issues(path):
     issues = []
     with sqlite3.connect(f'file:{path}?mode=ro', uri=True) as db:
@@ -31,10 +45,7 @@ def check():
     for unit in ('jsm-commerce-production-staging.service', 'jsm-commerce-production-admin.service'):
         if subprocess.run(['systemctl', '--user', 'is-active', '--quiet', unit], check=False).returncode:
             issues.append(unit + ' is not active')
-    try:
-        with urllib.request.urlopen('http://127.0.0.1:8801/healthz', timeout=5) as response:
-            if response.status != 200: issues.append('commerce health check failed')
-    except Exception:
+    if not health_ok():
         issues.append('commerce health check failed')
     try:
         db_issues, pending = database_issues(os.environ['JSM_COMMERCE_DB_PATH'])

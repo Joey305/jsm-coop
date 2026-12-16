@@ -2,8 +2,9 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-from deploy.randy_commerce.monitor import database_issues
+from deploy.randy_commerce.monitor import database_issues, health_ok
 
 
 class MonitorTest(unittest.TestCase):
@@ -28,3 +29,11 @@ class MonitorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(sqlite3.OperationalError):
                 database_issues(str(Path(tmp) / 'missing.sqlite3'))
+
+    def test_health_retry_tolerates_a_starting_worker_but_reports_persistent_failure(self):
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        with patch('deploy.randy_commerce.monitor.urllib.request.urlopen', side_effect=[OSError(), response]), patch('deploy.randy_commerce.monitor.time.sleep'):
+            self.assertTrue(health_ok())
+        with patch('deploy.randy_commerce.monitor.urllib.request.urlopen', side_effect=OSError()), patch('deploy.randy_commerce.monitor.time.sleep'):
+            self.assertFalse(health_ok())
