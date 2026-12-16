@@ -18,11 +18,11 @@ class ProductionTaxTests(unittest.TestCase):
             with self.assertRaises(production_tax.TaxUnavailable):
                 production_tax.quote(ADDRESS,3299,795,review=REVIEW,reference_path='x',reference_path_2026='y',now=now)
 
-    def test_order_year_rate_is_recorded_but_changed_county_remains_held(self):
+    def test_2027_rate_is_recorded_but_changed_county_remains_held(self):
         now=datetime(2026,12,15,tzinfo=ZoneInfo('America/New_York'))
         with patch('production_tax.lookup',return_value=FOUND):
             quote=production_tax.quote(ADDRESS,3299,795,review=REVIEW,reference_path='x',reference_path_2026='y',now=now)
-            self.assertEqual((quote['tax_cents'],quote['version'],quote['rate_year']), (287,'2026','2026'))
+            self.assertEqual((quote['tax_cents'],quote['version'],quote['rate_year']), (287,'2026','2027'))
             next_year = production_tax.quote(ADDRESS,3299,795,review=REVIEW,reference_path='x',reference_path_2026='y',now=datetime(2027,1,15,tzinfo=ZoneInfo('America/New_York')))
             self.assertEqual((next_year['tax_cents'],next_year['version'],next_year['rate_year']), (287,'2027','2027'))
         with patch('production_tax.lookup',return_value={**FOUND,'county':'BROWARD'}):
