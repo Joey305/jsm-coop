@@ -112,7 +112,7 @@ class OrdersBridgeTests(unittest.TestCase):
         for text in (b'Test Buyer', b'43.81', b'Mark shipped', b'Issue full live PayPal refund'):
             self.assertIn(text, page.data)
 
-    def test_email_login_requires_password_and_valid_code(self):
+    def test_email_login_requires_authorized_email_and_valid_code(self):
         response = Mock(status_code=204)
         smtp = MagicMock()
         smtp.__enter__.return_value = smtp
@@ -124,7 +124,9 @@ class OrdersBridgeTests(unittest.TestCase):
                 patch.object(site.smtplib, 'SMTP', return_value=smtp), patch.object(site.secrets, 'randbelow', return_value=123456):
             page = self.client.get('/admin/login')
             csrf = re.search(rb'name="csrf_token" value="([^"]+)', page.data).group(1).decode()
-            result = self.client.post('/admin/login', data={'username': 'owner', 'password': '1234', 'csrf_token': csrf})
+            self.assertIn(b'name="admin_email"', page.data)
+            self.assertNotIn(b'name="password"', page.data)
+            result = self.client.post('/admin/login', data={'admin_email': 'owner@example.test', 'csrf_token': csrf})
             self.assertEqual(result.status_code, 302)
             self.assertIn('123456', smtp.send_message.call_args.args[0].get_content())
             with self.client.session_transaction() as session:
@@ -136,6 +138,19 @@ class OrdersBridgeTests(unittest.TestCase):
             with self.client.session_transaction() as session:
                 self.assertTrue(session['admin_mfa_verified'])
             self.assertEqual(post.call_count, 4)
+
+    def test_unknown_email_receives_no_code(self):
+        with patch.dict(os.environ, {'ADMIN_EMAIL': 'owner@example.test'}), \
+                patch.dict(site.app.config, {'COOKBOOK_PREORDER_MODE': 'disabled', 'SESSION_COOKIE_SECURE': True}), \
+                patch.object(site.requests, 'post', return_value=Mock(status_code=204)), \
+                patch.object(site.smtplib, 'SMTP') as smtp:
+            page = self.client.get('/admin/login')
+            csrf = re.search(rb'name="csrf_token" value="([^"]+)', page.data).group(1).decode()
+            result = self.client.post('/admin/login', data={'admin_email': 'wrong@example.test', 'csrf_token': csrf})
+            self.assertEqual(result.status_code, 302)
+            smtp.assert_not_called()
+            with self.client.session_transaction() as session:
+                self.assertNotIn('admin_logged_in', session)
 
 
 if __name__ == '__main__':

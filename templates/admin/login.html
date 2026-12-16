@@ -13,6 +13,9 @@
       <label>Email verification code<input name="login_code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
       <button class="btn btn-primary" type="submit">Verify and sign in</button>
       <p><a href="{{ url_for('admin_login', restart=1) }}">Start sign-in again</a></p>
+      {% elif require_email %}
+      <label>Admin email<input type="email" name="admin_email" autocomplete="email" required></label>
+      <button class="btn btn-primary" type="submit">Send sign-in code</button>
       {% else %}
       <label>Username<input name="username" autocomplete="username" required></label>
       <label>Password<input type="password" name="password" autocomplete="current-password" required></label>
