@@ -54,6 +54,7 @@ THROUGH_THE_LENS_SERIES = "A Coruña Through the Lens"
 app = Flask(__name__)
 app.url_map.strict_slashes = False
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "dev-change-me")
+app.config["COOKBOOK_PUBLIC_CHECKOUT_ENABLED"] = os.getenv("COOKBOOK_PUBLIC_CHECKOUT_ENABLED", "") == "1"
 # Cookbook checkout is sandbox-only and disabled unless explicitly configured.
 for key in ("COOKBOOK_PREORDER_MODE", "COOKBOOK_PREORDER_DATABASE_URL", "COOKBOOK_SANDBOX_PAYPAL_CLIENT_ID", "COOKBOOK_SANDBOX_PAYPAL_SECRET", "COOKBOOK_SANDBOX_PAYPAL_WEBHOOK_ID", "COOKBOOK_US_SHIPPING_CENTS", "COOKBOOK_CA_SHIPPING_CENTS", "COOKBOOK_CA_ADDITIONAL_CENTS", "COOKBOOK_SHIPPING_WINDOW"):
     app.config[key] = os.getenv(key, "")
