@@ -529,6 +529,11 @@ def webhook():
         return '',503
     if result.get('verification_status')!='SUCCESS':
         return '',400
+    if event.get('event_type') == 'PAYMENT.CAPTURE.REVERSED':
+        # A reversal needs operator reconciliation; acknowledging it as an
+        # ignored event would hide a financial change from administration.
+        current_app.logger.error('Verified capture reversal requires manual reconciliation')
+        return '',503
     if event.get('event_type') == 'PAYMENT.CAPTURE.REFUNDED':
         resource = event.get('resource') or {}
         amount = resource.get('amount') or {}

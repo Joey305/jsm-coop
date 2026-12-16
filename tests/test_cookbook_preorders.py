@@ -80,6 +80,11 @@ class SQLitePreorderRegressionTests(shared.CheckoutTests):
         self.assertEqual(store.orders(self.path)[0]['status'],'paid')
         self.assertEqual(store.inventory(self.path)['paperback']['remaining'],99)
 
+    def test_verified_reversal_is_not_silently_acknowledged(self):
+        event = {'event_type': 'PAYMENT.CAPTURE.REVERSED', 'resource': {}}
+        with patch.object(checkout, 'paypal', return_value={'verification_status': 'SUCCESS'}):
+            self.assertEqual(self.client.post('/paypal/cookbooks/webhook/', json=event).status_code, 503)
+
     def test_shipment_requires_stock_and_decrements_it(self):
         csrf=self.begin()
         self.client.post('/books/diabetic-diets-2027/preorder/capture/',data={'csrf_token':csrf})

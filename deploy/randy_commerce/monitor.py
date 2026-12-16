@@ -43,6 +43,15 @@ def check():
             issues.append('notification worker is not active with queued notifications')
     except Exception:
         issues.append('commerce database check failed')
+    journal = subprocess.run(['journalctl', '--user', '-u', 'jsm-commerce-production-staging.service',
+                              '--since', '10 minutes ago', '--no-pager', '-o', 'cat'],
+                             capture_output=True, text=True, check=False, timeout=10)
+    if journal.returncode:
+        issues.append('webhook log check failed')
+    elif any(message in journal.stdout for message in (
+            'Webhook verification unavailable', 'Webhook reconciliation needs retry',
+            'Refund needs manual reconciliation', 'Verified capture reversal requires manual reconciliation')):
+        issues.append('webhook requires administrator investigation')
     disk = shutil.disk_usage(str(Path(os.environ['JSM_COMMERCE_DB_PATH']).parent))
     if disk.free < max(1024 ** 3, disk.total // 20): issues.append('commerce storage is low')
     return sorted(issues)
