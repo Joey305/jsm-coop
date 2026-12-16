@@ -40,11 +40,12 @@ def quote(address, subtotal, shipping, *, review, reference_path, reference_path
     # Preserve the cross-year hold while the accounting treatment is unresolved.
     if day.year == 2026 and RATES_2026[county] != RATES_2027[county]:
         raise TaxUnavailable('Cross-year rate treatment requires review')
-    tax = int((Decimal(subtotal+shipping)*Decimal(600+RATES_2027[county])/Decimal(10000)).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
+    rates = RATES_2026 if day.year == 2026 else RATES_2027
+    tax = int((Decimal(subtotal+shipping)*Decimal(600+rates[county])/Decimal(10000)).quantize(Decimal('1'),rounding=ROUND_HALF_UP))
     return {'tax_cents':tax,'jurisdiction':county+', FL','county_id':found['county_id'],
             'basis':'reviewed Florida preorder policy; required shipping taxable',
-            'source':'https://floridarevenue.com/Forms_library/current/dr15dss_27.pdf',
-            'version':str(day.year),'rate_year':'2027','review_evidence':review['evidence'],
+            'source':'https://floridarevenue.com/Forms_library/current/dr15dss_' + str(day.year)[-2:] + '.pdf',
+            'version':str(day.year),'rate_year':str(day.year),'review_evidence':review['evidence'],
             'review_date':review['reviewed_at'],'address_source':found['source'],
             'address_dataset_sha256':found['dataset_sha256'],'address_dataset_effective':found['dataset_effective'],
             'address_dataset_authenticity':found['dataset_authenticity']}
