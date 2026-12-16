@@ -52,6 +52,9 @@ def render(order, kind, cfg, notification_id):
     address = order.get('approved_shipping') or order['address']
     # Provider shipping fields and checkout address fields use different names.
     if isinstance(address.get('address'), dict): address = address['address']
+    required = ('address_line_1', 'admin_area_2', 'admin_area_1', 'postal_code', 'country_code') if 'address_line_1' in address else ('line1', 'city', 'state', 'postal_code', 'country')
+    if any(not isinstance(address.get(k), str) or not address[k].strip() for k in required):
+        raise ValueError('Shipping address is incomplete; review the order before sending')
     address_parts = [address.get(k, '') for k in ('address_line_1','address_line_2','admin_area_2','admin_area_1','postal_code','country_code')] if 'address_line_1' in address else [address.get(k, '') for k in ('line1','line2','city','state','postal_code','country')]
     sandbox = cfg.get('MODE', 'sandbox') == 'sandbox'
     lines = [f"Hello {order['name']},", title + '.', f"Order reference: {order['id']}"] + items

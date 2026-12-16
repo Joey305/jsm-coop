@@ -74,6 +74,16 @@ class EmailTests(unittest.TestCase):
         self.assertIn('merchandise $10.00; shipping $0.00; tax $0.70',body)
         self.assertEqual(message['To'],'owner@example.com')
 
+    def test_refund_uses_complete_approved_address_and_rejects_missing_street(self):
+        order = store.get_order(self.path, self.id)
+        order['approved_shipping'] = {'address': {'address_line_1': '1 Test St', 'address_line_2': 'Unit 4', 'admin_area_2': 'Miami', 'admin_area_1': 'FL', 'postal_code': '33101', 'country_code': 'US'}}
+        order['refund_adjustment'] = {'amount_cents': 107, 'merchandise_cents': 100, 'shipping_cents': 0, 'tax_cents': 7}
+        body = email.render(order, 'partial_refund:1', self.cfg, 42).get_body(preferencelist=('plain',)).get_content()
+        self.assertIn('Shipping address: 1 Test St, Unit 4, Miami, FL, 33101, US', body)
+        order['approved_shipping']['address']['address_line_1'] = ''
+        with self.assertRaisesRegex(ValueError, 'Shipping address is incomplete'):
+            email.render(order, 'partial_refund:1', self.cfg, 42)
+
     def test_distinct_delay_notices_retain_content_and_use_owner_inbox(self):
         store.queue_shipping_delay(self.path, self.id, 'A printer delay.', '2027-02-20', '2027-02-01')
         store.queue_shipping_delay(self.path, self.id, 'A further delay.', '2027-03-20', '2027-03-01')
