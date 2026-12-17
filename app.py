@@ -67,6 +67,7 @@ app.config["COOKBOOK_SHIPPING_WINDOW"] = os.getenv("COOKBOOK_SHIPPING_WINDOW", "
 app.config["COOKBOOK_CONTROLLED_TEST"] = os.getenv("COOKBOOK_CONTROLLED_TEST", "")
 app.config["COOKBOOK_CONTROLLED_PASSWORD_SHA256"] = os.getenv("COOKBOOK_CONTROLLED_PASSWORD_SHA256", "")
 app.config["COOKBOOK_CONTROLLED_FL_COUNTY"] = os.getenv("COOKBOOK_CONTROLLED_FL_COUNTY", "")
+app.config["COOKBOOK_PUBLIC_FL_COUNTY"] = os.getenv("COOKBOOK_PUBLIC_FL_COUNTY", "")
 app.config["COOKBOOK_PUBLIC_CHECKOUT_ENABLED"] = os.getenv("COOKBOOK_PUBLIC_CHECKOUT_ENABLED", "") == "1"
 app.config["COOKBOOK_US_SHIPPING_CENTS"] = os.getenv("COOKBOOK_US_SHIPPING_CENTS", "795")
 from cookbook_preorders import bp as cookbook_preorders_blueprint

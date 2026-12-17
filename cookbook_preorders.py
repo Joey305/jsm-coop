@@ -43,6 +43,7 @@ def settings():
         'release_qualified': config.get('COOKBOOK_PRODUCTION_RELEASE_QUALIFIED', '') == '1',
         'purchase_gate_file': config.get('COOKBOOK_PRODUCTION_GATE_FILE', ''),
         'controlled_test': config.get('COOKBOOK_CONTROLLED_TEST', '') == '1',
+        'public_county': config.get('COOKBOOK_PUBLIC_FL_COUNTY', '').strip(),
         'us_shipping': cents('COOKBOOK_US_SHIPPING_CENTS'),
         'ca_shipping': cents('COOKBOOK_CA_SHIPPING_CENTS'),
         'ca_additional': cents('COOKBOOK_CA_ADDITIONAL_CENTS'),
@@ -90,6 +91,7 @@ def ready(cfg):
     if not provider_ready(cfg) or not cfg.get('window') or cfg.get('us_shipping') is None:
         return False
     if cfg['mode'] == 'sandbox': return True
+    if not cfg.get('controlled_test') and cfg.get('public_county') != 'Miami-Dade': return False
     return cfg['mode'] == 'production' and cfg.get('release_qualified') is True and production_purchase_gate(cfg.get('purchase_gate_file', ''))
 
 
@@ -199,6 +201,8 @@ def current_tax_quote(order):
             required = 'collect_florida' if state == 'FL' else 'no_collection'
             if not review or review['policy'] != required or review['reviewed_at'] != quote.get('review_date'):
                 return False
+            if not cfg.get('controlled_test') and (state != 'FL' or quote.get('jurisdiction') != cfg.get('public_county') + ', FL'):
+                return False
         except sqlite3.Error:
             return False
     if state == 'FL':
@@ -270,7 +274,8 @@ def preorder():
         except (sqlite3.Error, RuntimeError):
             current_app.logger.exception('Cookbook preorder inventory unavailable')
             return render_template('cookbook_preorder_unavailable.html'),503
-        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token(), states=US_STATES)
+        states = (('FL','Florida'),) if cfg['mode'] == 'production' and not cfg.get('controlled_test') else US_STATES
+        return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token(), states=states)
     csrf_check()
     try:
         items={'paperback':int(request.form.get('paperback','0')), 'hardcover':int(request.form.get('hardcover','0'))}
@@ -320,6 +325,8 @@ def submit_cart(cfg, items):
     if country != 'US': raise ValueError('Orders currently ship to United States addresses only.')
     state = request.form.get('state', '').strip().upper()
     if state not in dict(US_STATES): raise ValueError('Choose a valid U.S. state.')
+    if cfg['mode'] == 'production' and not cfg.get('controlled_test') and state != 'FL':
+        raise ValueError('Preorders currently ship only to Miami-Dade County, Florida.')
     customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':state, 'postal_code':request.form.get('postal_code',''), 'country':country}}
     if cfg['mode'] == 'production' and cfg.get('controlled_test') and items != {'paperback': 1}:
         raise ValueError('This verification checkout permits one paperback.')
@@ -336,13 +343,15 @@ def submit_cart(cfg, items):
                 county = current_app.config.get('COOKBOOK_CONTROLLED_FL_COUNTY', '').strip()
                 if state != 'FL' or not county or quote.get('jurisdiction') != county + ', FL':
                     raise production_tax.TaxUnavailable('Verification destination is not approved')
+            elif state != 'FL' or cfg.get('public_county') != 'Miami-Dade' or quote.get('jurisdiction') != cfg['public_county'] + ', FL':
+                raise production_tax.TaxUnavailable('Public preorder destination is not approved')
         else:
             quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''), preorder_rate_year=2027)
         store.save_tax_quote(cfg['database'], order['id'], quote)
     except (sandbox_tax.TaxUnavailable, production_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])
         if cfg['mode'] == 'production':
-            flash('We could not confirm the tax for this address. Please contact us for help.', 'error')
+            flash('We could not confirm an eligible Miami-Dade County address and tax. Please check your address or contact us for help.', 'error')
         elif state == 'FL':
             flash('We could not calculate a reliable sandbox tax quote for this address. Enter the complete street address, including its direction and street type (such as Court or Avenue), and check the city and ZIP. Contact us if it still does not match.', 'error')
         else:

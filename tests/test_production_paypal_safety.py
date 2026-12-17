@@ -12,6 +12,31 @@ import cookbook_preorders as checkout
 
 
 class ProductionPayPalSafetyTests(unittest.TestCase):
+    def test_public_launch_allows_only_verified_miami_dade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            store.record_jurisdiction_review(path,'FL','collect_florida','test review')
+            cfg={'mode':'production','database':path,'controlled_test':False,'public_county':'Miami-Dade'}
+            form={'country':'US','state':'FL','name':'Buyer','email':'buyer@example.test',
+                  'line1':'1 Main St','city':'Miami','postal_code':'33101'}
+            for county, expected in [('Broward, FL','cancelled'),('Miami-Dade, FL','pending')]:
+                quote={'jurisdiction':county,'tax_cents':287,'source':'test','version':'2026'}
+                with patch('production_tax.quote',return_value=quote), site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
+                    result=checkout.submit_cart(cfg, {'paperback':2})
+                    self.assertEqual(result.status_code,302 if expected=='cancelled' else 303)
+                self.assertEqual(store.orders(path)[0]['status'],expected)
+            with site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data={**form,'state':'CA'}):
+                with self.assertRaisesRegex(ValueError,'Miami-Dade'):
+                    checkout.submit_cart(cfg, {'paperback':1})
+
+    def test_public_checkout_fails_closed_without_county(self):
+        cfg={'mode':'production','controlled_test':False,'window':'January','us_shipping':795,
+             'release_qualified':True,'purchase_gate_file':'/tmp/unused','public_county':''}
+        with patch.object(checkout,'provider_ready',return_value=True), patch.object(checkout,'production_purchase_gate',return_value=True):
+            self.assertFalse(checkout.ready(cfg))
+            self.assertFalse(checkout.ready({**cfg,'public_county':'Broward'}))
+            self.assertTrue(checkout.ready({**cfg,'public_county':'Miami-Dade'}))
+
     def test_controlled_checkout_rejects_another_county(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
@@ -133,8 +158,8 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
             store.record_jurisdiction_review(path,'FL','collect_florida','Qualified test review')
             with sqlite3.connect(path) as db:
                 reviewed=db.execute("SELECT reviewed_at FROM jurisdiction_reviews WHERE state='FL'").fetchone()[0]
-            order={'address':{'state':'FL'},'tax_quote':{'version':str(datetime.now(ZoneInfo('America/New_York')).year),'review_date':reviewed}}
-            with patch.dict(site.app.config,{'COOKBOOK_PREORDER_MODE':'production','JSM_COMMERCE_DB_PATH':path}), site.app.app_context():
+            order={'address':{'state':'FL'},'tax_quote':{'version':str(datetime.now(ZoneInfo('America/New_York')).year),'review_date':reviewed,'jurisdiction':'Miami-Dade, FL'}}
+            with patch.dict(site.app.config,{'COOKBOOK_PREORDER_MODE':'production','JSM_COMMERCE_DB_PATH':path,'COOKBOOK_PUBLIC_FL_COUNTY':'Miami-Dade','COOKBOOK_CONTROLLED_TEST':''}), site.app.app_context():
                 self.assertTrue(checkout.current_tax_quote(order))
                 store.record_jurisdiction_review(path,'FL','hold','Review withdrawn')
                 self.assertFalse(checkout.current_tax_quote(order))
