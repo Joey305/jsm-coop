@@ -63,7 +63,7 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
                 order=store.orders(path)[0]
                 self.assertEqual((order['tax_cents'],order['tax_quote']['jurisdiction']),(0,state))
 
-    def test_out_of_state_transaction_hold_counts_external_sales(self):
+    def test_out_of_state_checkout_only_pauses_when_explicitly_set(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
             store.record_jurisdiction_review(path,'CA','no_collection','Owner confirmed no out-of-state obligation')
@@ -73,7 +73,11 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
                   'line1':'1 Main St','city':'Test','postal_code':'90001'}
             cfg={'mode':'production','database':path,'controlled_test':False,'public_county':'Miami-Dade'}
             with site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
-                with self.assertRaisesRegex(ValueError,'needs review'):
+                self.assertEqual(checkout.submit_cart(cfg,{'paperback':1}).status_code,303)
+            with sqlite3.connect(path) as db:
+                db.execute("INSERT INTO commerce_settings(key,value) VALUES ('nexus_pause:CA',1)")
+            with site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
+                with self.assertRaisesRegex(ValueError,'temporarily paused'):
                     checkout.submit_cart(cfg,{'paperback':1})
 
     def test_controlled_checkout_rejects_another_county(self):

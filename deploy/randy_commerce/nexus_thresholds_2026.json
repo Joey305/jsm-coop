@@ -1,0 +1,292 @@
+{
+  "home_state": "FL",
+  "home_state_behavior": "collect_county_rate_always",
+  "default_out_of_state_policy": "no_collection_until_nexus",
+  "no_sales_tax_states": [
+    "AK",
+    "DE",
+    "MT",
+    "NH",
+    "OR"
+  ],
+  "state_thresholds": {
+    "AL": {
+      "sales": 250000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_calendar_year"
+    },
+    "AZ": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "AR": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "CA": {
+      "sales": 500000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "CO": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "CT": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "and",
+      "period": "12m_ending_sep_30"
+    },
+    "DC": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "FL": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "physical_nexus",
+      "period": "prior_calendar_year"
+    },
+    "GA": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "HI": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "ID": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "IL": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_12m_quarterly"
+    },
+    "IN": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "IA": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "KS": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "KY": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "LA": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "ME": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "MD": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "MA": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_calendar_year"
+    },
+    "MI": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "prior_calendar_year"
+    },
+    "MN": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "prior_12m"
+    },
+    "MS": {
+      "sales": 250000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_12m"
+    },
+    "MO": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_12m_quarterly"
+    },
+    "NE": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "NV": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "NJ": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "NM": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_calendar_year"
+    },
+    "NY": {
+      "sales": 500000,
+      "transactions": 100,
+      "mode": "and",
+      "period": "prior_4_quarters"
+    },
+    "NC": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "ND": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "OH": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "OK": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "PA": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_calendar_year"
+    },
+    "RI": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "prior_calendar_year"
+    },
+    "SC": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "SD": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "TN": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_12m"
+    },
+    "TX": {
+      "sales": 500000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "prior_12m"
+    },
+    "UT": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "VT": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "prior_4_quarters"
+    },
+    "VA": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "WA": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "WV": {
+      "sales": 100000,
+      "transactions": 200,
+      "mode": "or",
+      "period": "current_or_prior_year"
+    },
+    "WI": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    },
+    "WY": {
+      "sales": 100000,
+      "transactions": null,
+      "mode": "sales_only",
+      "period": "current_or_prior_year"
+    }
+  },
+  "warning_ratio": 0.8,
+  "review_ratio": 0.95
+}

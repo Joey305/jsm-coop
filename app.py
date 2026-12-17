@@ -4443,9 +4443,9 @@ def admin_orders():
     if request.method == 'POST':
         validate_admin_csrf()
         action = request.form.get('action', '')
-        if action not in ('ship', 'refund', 'partial_refund', 'reconcile', 'check_refund'):
+        if action not in ('ship', 'refund', 'partial_refund', 'reconcile', 'check_refund', 'state_pause'):
             abort(400)
-        fields = ('action', 'order_id', 'carrier', 'tracking', 'merchandise_cents', 'shipping_cents', 'tax_cents', 'request_key')
+        fields = ('action', 'order_id', 'carrier', 'tracking', 'merchandise_cents', 'shipping_cents', 'tax_cents', 'request_key', 'state', 'paused')
         payload = {key: request.form[key] for key in fields if key in request.form}
         try:
             remote = requests.post(endpoint, headers=headers, json=payload, timeout=65, allow_redirects=False)
@@ -4471,7 +4471,7 @@ def admin_orders():
         if not isinstance(orders, list):
             raise ValueError('Invalid orders response')
         response = app.make_response(render_template('admin/orders.html', orders=orders,
-            inventory=data['inventory'], refund_keys={o['id']: uuid.uuid4().hex for o in orders}))
+            inventory=data['inventory'], nexus=data.get('nexus', []), refund_keys={o['id']: uuid.uuid4().hex for o in orders}))
         response.headers['Cache-Control'] = 'no-store'
         return response
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:

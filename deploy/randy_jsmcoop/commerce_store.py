@@ -131,15 +131,10 @@ def reserve(path, items, customer, now=None, *, idempotency_key=None, controlled
                 required = 'collect_florida' if state == 'FL' else 'no_collection'
                 if not review or review['policy'] != required:
                     raise Conflict('Checkout is not available for this destination yet. Please contact us for updates.')
-                if state != 'FL':
-                    # Conservative lifetime hold; include other recorded channels and
-                    # uncertain/refunded transactions. Re-review before raising it.
-                    direct = db.execute("""SELECT count(*) FROM orders o JOIN customers c ON c.id=o.customer_id
-                        WHERE upper(json_extract(c.address_json,'$.state'))=?
-                        AND o.status IN ('pending','capture_in_progress','payment_uncertain','paid','shipped','refunded')""", (state,)).fetchone()[0]
-                    external = db.execute("SELECT COALESCE(SUM(transaction_count),0) FROM external_sales WHERE upper(state)=?", (state,)).fetchone()[0]
-                    if direct + external >= 90:
-                        raise Conflict('Checkout for this destination needs review. Please contact us for help.')
+                if state not in ('FL','AK','DE','MT','NH','OR'):
+                    pause = db.execute('SELECT value FROM commerce_settings WHERE key=?', ('nexus_pause:'+state,)).fetchone()
+                    if pause and pause['value'] == 1:
+                        raise Conflict('Checkout for this destination is temporarily paused. Please contact us for help.')
             external_allocations = db.execute('SELECT COALESCE(SUM(paperback_units),0),COALESCE(SUM(hardcover_units),0) FROM external_sales WHERE cookbook_campaign=1').fetchone() if is_production else (0,0)
             # Only untouched pending orders may expire. Uncertain captures always retain inventory.
             db.execute("UPDATE orders SET status='cancelled' WHERE status='pending' AND expires_at <= ?", (created,))

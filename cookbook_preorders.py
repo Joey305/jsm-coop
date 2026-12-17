@@ -741,6 +741,19 @@ def run_admin_action(cfg, form):
         elif form.get('action')=='check_refund':
             status = reconcile_full_refund(cfg, form['order_id'])
             flash('Refund is still pending with PayPal.' if status == 'pending' else 'PayPal confirmed the refund.', 'success')
+        elif form.get('action')=='state_pause':
+            from deploy.randy_commerce.nexus_monitor import TABLE, EXEMPT
+            state = form.get('state','')
+            value = form.get('paused','')
+            if state not in TABLE['state_thresholds'] or state == 'FL' or state in EXEMPT or value not in ('0','1'):
+                raise ValueError('State pause unavailable')
+            with store.closing(store.connect(cfg['database'])) as db:
+                db.execute('BEGIN IMMEDIATE')
+                db.execute('CREATE TABLE IF NOT EXISTS nexus_pause_history (id INTEGER PRIMARY KEY, state TEXT NOT NULL, paused INTEGER NOT NULL, created_at TEXT NOT NULL)')
+                db.execute('INSERT INTO commerce_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ('nexus_pause:'+state,int(value)))
+                db.execute("INSERT INTO nexus_pause_history(state,paused,created_at) VALUES (?,?,datetime('now'))", (state,int(value)))
+                db.commit()
+            flash(('Paused ' if value == '1' else 'Resumed ') + state + ' checkout.', 'success')
         elif form.get('action')=='partial_refund':
             result = issue_partial_refund(cfg,form['order_id'],form.get('request_key',''),
                 int(form.get('merchandise_cents','0')),int(form.get('shipping_cents','0')),int(form.get('tax_cents','0')))
@@ -781,22 +794,23 @@ def internal_orders():
         abort(503)
     if request.method == 'GET':
         try:
+            from deploy.randy_commerce.nexus_monitor import snapshot
             orders = store.orders(cfg['database'])
             with store.closing(store.connect(cfg['database'])) as db:
                 refunds = {row['order_id']: dict(row) for row in db.execute('SELECT order_id,status,provider_refund_id FROM refunds')}
             for order in orders:
                 order['created_at'] = order['created_at'].isoformat()
                 order['refund'] = refunds.get(order['id'])
-            response = jsonify(orders=orders, inventory=store.inventory(cfg['database']))
+            response = jsonify(orders=orders, inventory=store.inventory(cfg['database']), nexus=snapshot(cfg['database']))
         except (sqlite3.Error, RuntimeError):
             abort(503)
     else:
         if not request.is_json or (request.content_length or 0) > 8192:
             abort(400)
         form = request.get_json(silent=True)
-        if not isinstance(form, dict) or form.get('action') not in ('ship', 'refund', 'partial_refund', 'reconcile', 'check_refund'):
+        if not isinstance(form, dict) or form.get('action') not in ('ship', 'refund', 'partial_refund', 'reconcile', 'check_refund', 'state_pause'):
             abort(400)
-        if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(form.get('order_id', ''))):
+        if form['action'] != 'state_pause' and not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', str(form.get('order_id', ''))):
             abort(400)
         if any(not isinstance(value, str) or len(value) > 200 for value in form.values()):
             abort(400)

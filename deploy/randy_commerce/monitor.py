@@ -10,6 +10,9 @@ import time
 import urllib.request
 from email.message import EmailMessage
 from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from deploy.randy_commerce.nexus_monitor import snapshot as nexus_snapshot
 
 
 def health_ok():
@@ -42,6 +45,8 @@ def database_issues(path):
 
 def check():
     issues = []
+    if datetime.now(ZoneInfo('America/New_York')).year > 2026:
+        issues.append('2026 state threshold table requires current-year review')
     for unit in ('jsm-commerce-production-staging.service', 'jsm-commerce-production-admin.service'):
         if subprocess.run(['systemctl', '--user', 'is-active', '--quiet', unit], check=False).returncode:
             issues.append(unit + ' is not active')
@@ -50,6 +55,9 @@ def check():
     try:
         db_issues, pending = database_issues(os.environ['JSM_COMMERCE_DB_PATH'])
         issues.extend(db_issues)
+        for state in nexus_snapshot(os.environ['JSM_COMMERCE_DB_PATH'], record=True):
+            if state['level']:
+                issues.append(f"{state['state']} sales threshold {'review notice' if state['level'] == 95 else 'warning'} ({state['level']}%)")
         if pending and subprocess.run(['systemctl', '--user', 'is-active', '--quiet', 'jsm-commerce-production-email.service'], check=False).returncode:
             issues.append('notification worker is not active with queued notifications')
     except Exception:

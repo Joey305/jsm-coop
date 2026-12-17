@@ -1,5 +1,6 @@
 import os
 import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -80,6 +81,16 @@ class OrdersBridgeTests(unittest.TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json['messages'][0][0], 'success')
         ship.assert_called_once_with(str(Path(self.tmp.name) / 'production' / 'data' / 'commerce.sqlite3'), order_id, 'TEST', 'USPS')
+
+    def test_pause_requires_explicit_action_and_excludes_alaska(self):
+        headers = {'Authorization': 'Bearer ' + TOKEN}
+        for state,level in (('CA','1'),('AK','1'),('CA','0')):
+            result=self.client.post('/internal/commerce/orders/',headers=headers,json={'action':'state_pause','state':state,'paused':level})
+            self.assertEqual(result.status_code,200)
+            self.assertEqual(result.json['messages'][0][0], 'error' if state=='AK' else 'success')
+        db=sqlite3.connect(str(Path(self.tmp.name)/'production'/'data'/'commerce.sqlite3'))
+        self.assertEqual(db.execute("select value from commerce_settings where key='nexus_pause:CA'").fetchone()[0],0)
+        self.assertIsNone(db.execute("select value from commerce_settings where key='nexus_pause:AK'").fetchone())
 
     def test_heroku_orders_requires_csrf_and_does_not_retry(self):
         with patch.dict(os.environ, {'ADMIN_PASSWORD': 'x' * 24, 'ADMIN_EMAIL': 'owner@example.test'}), patch.dict(site.app.config, {'SESSION_COOKIE_SECURE': True}):
