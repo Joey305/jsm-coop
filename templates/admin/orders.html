@@ -13,16 +13,36 @@
   <nav class="orders-links"><a href="{{ url_for('admin_dashboard') }}">Command Center</a></nav>
   {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<p class="po-message" role="status">{{ message }}</p>{% endfor %}{% endwith %}
   <p>Paperback: {{ inventory.paperback.reserved }} allocated, {{ inventory.paperback.remaining }} remaining · Hardcover: {{ inventory.hardcover.reserved }} allocated, {{ inventory.hardcover.remaining }} remaining</p>
+  <section class="orders-overview" aria-labelledby="overview-heading">
+    <div class="overview-heading"><div><p class="orders-eyebrow">YOUR WORKSPACE</p><h2 id="overview-heading">At a glance</h2></div><p>{% if full_history %}Across all {{ overview.total }} orders, including test orders.{% else %}The service is showing a limited set of orders; totals may be incomplete.{% endif %}</p></div>
+    <div class="overview-grid">
+      <div class="overview-card"><span>Orders shown</span><strong>{{ overview.total }}</strong><small>All statuses</small></div>
+      <div class="overview-card"><span>Awaiting shipment</span><strong>{{ overview.queues['awaiting_shipment']|default(0) }}</strong><small>Paid, with no refund in progress</small></div>
+      <div class="overview-card"><span>Shipped</span><strong>{{ overview.queues['shipped']|default(0) }}</strong><small>Fulfillment recorded</small></div>
+      <div class="overview-card"><span>Payment pending</span><strong>{{ overview.queues['payment_pending']|default(0) }}</strong><small>Includes payments needing review</small></div>
+      <div class="overview-card"><span>Refund in progress</span><strong>{{ overview.queues['refund_review']|default(0) }}</strong><small>Pending or needs review</small></div>
+      <div class="overview-card"><span>Refunded / cancelled</span><strong>{{ overview.queues['refunded']|default(0) }} / {{ overview.queues['cancelled']|default(0) }}</strong><small>Order statuses</small></div>
+    </div>
+    <div class="state-overview"><div><h3>Orders by state</h3><p>All orders, including cancelled orders. Select a state to filter the list.</p></div>
+      <div class="state-chips">{% for state, count in overview.states %}<a class="state-chip" href="{{ url_for('admin_orders', state=state) }}#order-list">{{ state }} <strong>{{ count }}</strong></a>{% else %}<p>No orders to group yet.</p>{% endfor %}</div>
+    </div>
+  </section>
   <details class="orders-tools"><summary>State sales reviews and checkout controls</summary>
     <p>Warnings appear at 80% and review notices at 95% of a state’s applicable threshold. They do not pause checkout. Totals include recorded direct sales and uncertain payments; record sales from other channels for accurate tracking.</p>
     {% for item in nexus if item.level or item.paused %}<p><strong>{{ item.state }}</strong> · {% if item.paused %}Checkout manually paused · {% endif %}{% if item.level %}{{ item.level }}% review level · ${{ '%.2f'|format(item.sales_cents / 100) }} · {{ item.transactions }} transactions · {{ item.period_start }} to {{ item.period_end }}{% endif %}</p>{% else %}<p>No threshold warnings or manually paused states.</p>{% endfor %}
     <form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="state_pause"><label>State <select name="state" required>{% for item in nexus if item.can_pause %}<option value="{{ item.state }}">{{ item.state }}{% if item.paused %} — paused{% endif %}</option>{% endfor %}</select></label><label>Checkout <select name="paused"><option value="1">Pause this state</option><option value="0">Resume this state</option></select></label><button type="submit">Apply state setting</button></form>
   </details>
-  <div class="orders-list-header"><div><h2>Orders</h2><p>Up to 500 most recent orders.</p></div><div class="orders-filters"><label>Search orders<input id="orders-search" type="search" placeholder="Name, email, or reference"></label><label>Status<select id="orders-status"><option value="">All statuses</option>{% for status in orders|map(attribute='status')|unique|sort %}<option value="{{ status }}">{{ status|replace('_',' ')|title }}</option>{% endfor %}</select></label></div></div>
-  <p id="orders-no-match" hidden>No orders match these filters.</p>
+  <div class="orders-list-header" id="order-list"><div><h2>Orders</h2><p>{{ pagination.total }} matching orders · page {{ pagination.page }} of {{ pagination.pages }}</p></div>
+    <form class="orders-filters" method="get" action="{{ url_for('admin_orders') }}">
+      <label>Search orders<input name="search" type="search" value="{{ filters.search }}" placeholder="Name, email, reference, or tracking"></label>
+      <label>Work queue<select name="queue"><option value="">All orders</option>{% for value, label in [('awaiting_shipment','Awaiting shipment'),('shipped','Shipped'),('payment_pending','Payment pending'),('refund_review','Refund in progress'),('refunded','Refunded'),('cancelled','Cancelled'),('other','Other')] %}<option value="{{ value }}" {% if filters.queue == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <label>State<select name="state"><option value="">All states</option>{% for state, count in overview.states|sort %}<option value="{{ state }}" {% if filters.state == state %}selected{% endif %}>{{ state }} ({{ count }})</option>{% endfor %}</select></label>
+      <label>Status<select name="status"><option value="">All statuses</option>{% for status in statuses %}<option value="{{ status }}" {% if filters.status == status %}selected{% endif %}>{{ status|replace('_',' ')|title }}</option>{% endfor %}</select></label>
+      <button type="submit">Apply filters</button><a href="{{ url_for('admin_orders') }}#order-list">Clear filters</a>
+    </form></div>
   {% for order in orders %}
-  <article class="po-order" data-order-status="{{ order.status }}">
-    <h3>{{ order.status|replace('_',' ')|title }} · {{ order.created_at }}</h3>
+  <article class="po-order" data-order-status="{{ order.status }}" data-order-state="{{ order_state(order) }}" data-order-queue="{{ order_queue(order) }}">
+    <h3>{{ order.status|replace('_',' ')|title }} · <time datetime="{{ order.created_at }}" data-order-date>{{ order.created_at }}</time></h3>
     <p>Reference: {{ order.id }}<br>Customer: {{ order.name }} · {{ order.email }}<br>{% for item in order['items'] %}{{ item.quantity }} × {{ item.product_name }} {{ item.variant_name }}{% if not loop.last %}, {% endif %}{% endfor %}<br>Total: ${{ '%.2f'|format((order.total_cents or 0) / 100) }} · Tax: ${{ '%.2f'|format((order.tax_cents or 0) / 100) }}<br>Shipping window: {{ order.shipping_window }}</p>
     {% if order.buyer and order.buyer.address %}<p>Shipping to: {{ order.buyer.name }}<br>{{ order.buyer.address.address_line_1 }}{% if order.buyer.address.address_line_2 %}, {{ order.buyer.address.address_line_2 }}{% endif %}<br>{{ order.buyer.address.admin_area_2 }}, {{ order.buyer.address.admin_area_1 }} {{ order.buyer.address.postal_code }} {{ order.buyer.address.country_code }}</p>{% endif %}
     {% if order.refund and order.refund.status in ('pending','uncertain','in_progress') %}
@@ -37,6 +57,11 @@
     <details><summary>Partial refund</summary><p>Enter each portion in cents; review the tax amount before submitting.</p><form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="partial_refund"><input type="hidden" name="order_id" value="{{ order.id }}"><input type="hidden" name="request_key" value="{{ refund_keys[order.id] }}"><label>Merchandise cents<input type="number" name="merchandise_cents" min="0" value="0" required></label><label>Shipping cents<input type="number" name="shipping_cents" min="0" value="0" required></label><label>Tax cents<input type="number" name="tax_cents" min="0" value="0" required></label><button type="submit" data-confirm-refund="partial">Issue partial refund</button></form></details>
     {% elif order.status in ('capture_in_progress','payment_uncertain') %}<form method="post"><input type="hidden" name="csrf_token" value="{{ admin_csrf_token() }}"><input type="hidden" name="action" value="reconcile"><input type="hidden" name="order_id" value="{{ order.id }}"><button type="submit">Check PayPal payment</button></form>{% endif %}
   </article>
-  {% else %}<p>No orders yet.</p>{% endfor %}
+  {% else %}<p>No orders match these filters.</p>{% endfor %}
+  <nav class="orders-pagination" aria-label="Order pages">
+    {% if pagination.page > 1 %}<a href="{{ url_for('admin_orders', page=pagination.page-1, search=filters.search, state=filters.state, queue=filters.queue, status=filters.status) }}#order-list">Previous</a>{% endif %}
+    <span>Page {{ pagination.page }} of {{ pagination.pages }}</span>
+    {% if pagination.page < pagination.pages %}<a href="{{ url_for('admin_orders', page=pagination.page+1, search=filters.search, state=filters.state, queue=filters.queue, status=filters.status) }}#order-list">Next</a>{% endif %}
+  </nav>
 </main>
 {% endblock %}

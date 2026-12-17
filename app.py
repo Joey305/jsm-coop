@@ -4450,11 +4450,13 @@ def admin_orders():
             flash('The result is uncertain. Check PayPal and the order before retrying.', 'error')
         return redirect(url_for('admin_orders'))
     try:
+        filters = {key: request.args.get(key, '').strip()[:200] for key in ('search', 'state', 'queue', 'status')}
+        filters['page'] = max(1, request.args.get('page', 1, type=int) or 1)
         try:
-            remote = requests.get(endpoint, headers=headers, timeout=15, allow_redirects=False)
+            remote = requests.get(endpoint, headers=headers, params=filters, timeout=15, allow_redirects=False)
         except (requests.ConnectionError, requests.Timeout) as exc:
             app.logger.warning('Orders service read failed (%s); retrying once', type(exc).__name__)
-            remote = requests.get(endpoint, headers=headers, timeout=15, allow_redirects=False)
+            remote = requests.get(endpoint, headers=headers, params=filters, timeout=15, allow_redirects=False)
         if remote.status_code != 200:
             app.logger.warning('Orders service returned HTTP %s', remote.status_code)
             raise ValueError('Commerce service unavailable')
@@ -4462,8 +4464,12 @@ def admin_orders():
         orders = data['orders']
         if not isinstance(orders, list):
             raise ValueError('Invalid orders response')
+        from orders_dashboard import summarize_orders, order_queue, order_state
         response = app.make_response(render_template('admin/orders.html', orders=orders,
-            inventory=data['inventory'], nexus=data.get('nexus', []), refund_keys={o['id']: uuid.uuid4().hex for o in orders}))
+            inventory=data['inventory'], nexus=data.get('nexus', []), refund_keys={o['id']: uuid.uuid4().hex for o in orders},
+            overview=data.get('overview', summarize_orders(orders)), order_queue=order_queue, order_state=order_state,
+            pagination=data.get('pagination', {'page': 1, 'pages': 1, 'total': len(orders), 'per_page': 25}),
+            statuses=data.get('statuses', sorted({o['status'] for o in orders})), filters=filters, full_history='pagination' in data))
         response.headers['Cache-Control'] = 'no-store'
         return response
     except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
