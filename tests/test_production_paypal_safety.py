@@ -26,7 +26,7 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
                     self.assertEqual(result.status_code,302 if expected=='cancelled' else 303)
                 self.assertEqual(store.orders(path)[0]['status'],expected)
             with site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data={**form,'state':'CA'}):
-                with self.assertRaisesRegex(ValueError,'Miami-Dade'):
+                with self.assertRaisesRegex(ValueError,'not available'):
                     checkout.submit_cart(cfg, {'paperback':1})
 
     def test_public_checkout_fails_closed_without_county(self):
@@ -36,6 +36,45 @@ class ProductionPayPalSafetyTests(unittest.TestCase):
             self.assertFalse(checkout.ready(cfg))
             self.assertFalse(checkout.ready({**cfg,'public_county':'Broward'}))
             self.assertTrue(checkout.ready({**cfg,'public_county':'Miami-Dade'}))
+            self.assertTrue(checkout.ready({**cfg,'public_county':'ALL'}))
+
+    def test_all_florida_counties_use_verified_quote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            store.record_jurisdiction_review(path,'FL','collect_florida','Owner confirmed delivery-year rate')
+            cfg={'mode':'production','database':path,'controlled_test':False,'public_county':'ALL'}
+            form={'country':'US','state':'FL','name':'Buyer','email':'buyer@example.test',
+                  'line1':'1 Main St','city':'Test','postal_code':'33001'}
+            quote={'jurisdiction':'Broward, FL','tax_cents':297,'source':'test','version':'2026'}
+            with patch('production_tax.quote',return_value=quote), site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
+                self.assertEqual(checkout.submit_cart(cfg,{'paperback':1}).status_code,303)
+            self.assertEqual(store.orders(path)[0]['tax_cents'],297)
+
+    def test_no_general_sales_tax_states_require_recorded_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            cfg={'mode':'production','database':path,'controlled_test':False,'public_county':'Miami-Dade'}
+            for state in ('NH','OR','CA'):
+                store.record_jurisdiction_review(path,state,'no_collection','Official state revenue guidance: no general sales tax on goods')
+                form={'country':'US','state':state,'name':'Buyer','email':'buyer@example.test',
+                      'line1':'1 Main St','city':'Test','postal_code':'03031'}
+                with site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
+                    self.assertEqual(checkout.submit_cart(cfg, {'paperback':1}).status_code,303)
+                order=store.orders(path)[0]
+                self.assertEqual((order['tax_cents'],order['tax_quote']['jurisdiction']),(0,state))
+
+    def test_out_of_state_transaction_hold_counts_external_sales(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base=Path(tmp)/'prod'; initialize(base); path=str(base/'data'/'commerce.sqlite3')
+            store.record_jurisdiction_review(path,'CA','no_collection','Owner confirmed no out-of-state obligation')
+            with sqlite3.connect(path) as db:
+                db.execute("INSERT INTO external_sales(source,external_ref,state,merchandise_cents,transaction_count,cookbook_campaign,paperback_units,hardcover_units,sale_date,created_at) VALUES ('test','test-90','CA',0,90,0,0,0,'2026-01-01','2026-01-01')")
+            form={'country':'US','state':'CA','name':'Buyer','email':'buyer@example.test',
+                  'line1':'1 Main St','city':'Test','postal_code':'90001'}
+            cfg={'mode':'production','database':path,'controlled_test':False,'public_county':'Miami-Dade'}
+            with site.app.test_request_context('/books/diabetic-diets-2027/preorder/',method='POST',data=form):
+                with self.assertRaisesRegex(ValueError,'needs review'):
+                    checkout.submit_cart(cfg,{'paperback':1})
 
     def test_controlled_checkout_rejects_another_county(self):
         with tempfile.TemporaryDirectory() as tmp:

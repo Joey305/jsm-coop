@@ -25,6 +25,10 @@ US_STATES = tuple(zip(
     ('Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|District of Columbia|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New Hampshire|New Jersey|New Mexico|New York|North Carolina|North Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode Island|South Carolina|South Dakota|Tennessee|Texas|Utah|Vermont|Virginia|Washington|West Virginia|Wisconsin|Wyoming').split('|')
 ))
 
+# Non-Florida destinations require an individual no-collection review and the
+# reservation layer enforces a conservative per-state transaction hold.
+PUBLIC_NO_SALES_TAX_STATES = frozenset(code for code, _ in US_STATES if code != 'FL')
+
 
 def settings():
     config = current_app.config
@@ -91,7 +95,7 @@ def ready(cfg):
     if not provider_ready(cfg) or not cfg.get('window') or cfg.get('us_shipping') is None:
         return False
     if cfg['mode'] == 'sandbox': return True
-    if not cfg.get('controlled_test') and cfg.get('public_county') != 'Miami-Dade': return False
+    if not cfg.get('controlled_test') and cfg.get('public_county') not in ('Miami-Dade','ALL'): return False
     return cfg['mode'] == 'production' and cfg.get('release_qualified') is True and production_purchase_gate(cfg.get('purchase_gate_file', ''))
 
 
@@ -201,8 +205,10 @@ def current_tax_quote(order):
             required = 'collect_florida' if state == 'FL' else 'no_collection'
             if not review or review['policy'] != required or review['reviewed_at'] != quote.get('review_date'):
                 return False
-            if not cfg.get('controlled_test') and (state != 'FL' or quote.get('jurisdiction') != cfg.get('public_county') + ', FL'):
-                return False
+            if not cfg.get('controlled_test'):
+                if state == 'FL' and cfg.get('public_county') != 'ALL' and quote.get('jurisdiction') != cfg.get('public_county') + ', FL': return False
+                if state == 'FL' and cfg.get('public_county') == 'ALL' and not quote.get('jurisdiction', '').endswith(', FL'): return False
+                if state != 'FL' and (state not in PUBLIC_NO_SALES_TAX_STATES or quote.get('jurisdiction') != state): return False
         except sqlite3.Error:
             return False
     if state == 'FL':
@@ -274,7 +280,7 @@ def preorder():
         except (sqlite3.Error, RuntimeError):
             current_app.logger.exception('Cookbook preorder inventory unavailable')
             return render_template('cookbook_preorder_unavailable.html'),503
-        states = (('FL','Florida'),) if cfg['mode'] == 'production' and not cfg.get('controlled_test') else US_STATES
+        states = tuple((code,name) for code,name in US_STATES if code in PUBLIC_NO_SALES_TAX_STATES | {'FL'}) if cfg['mode'] == 'production' and not cfg.get('controlled_test') else US_STATES
         return render_template('cookbook_preorder.html', available=available, cfg=cfg, prices=store.prices(cfg['database']), money=money, csrf=csrf_token(), states=states)
     csrf_check()
     try:
@@ -325,8 +331,8 @@ def submit_cart(cfg, items):
     if country != 'US': raise ValueError('Orders currently ship to United States addresses only.')
     state = request.form.get('state', '').strip().upper()
     if state not in dict(US_STATES): raise ValueError('Choose a valid U.S. state.')
-    if cfg['mode'] == 'production' and not cfg.get('controlled_test') and state != 'FL':
-        raise ValueError('Preorders currently ship only to Miami-Dade County, Florida.')
+    if cfg['mode'] == 'production' and not cfg.get('controlled_test') and state not in PUBLIC_NO_SALES_TAX_STATES | {'FL'}:
+        raise ValueError('Preorders currently ship to U.S. addresses; Florida delivery is limited to Miami-Dade County.')
     customer={'name':request.form.get('name',''), 'email':request.form.get('email',''), 'address':{'line1':request.form.get('line1',''), 'line2':request.form.get('line2',''), 'city':request.form.get('city',''), 'state':state, 'postal_code':request.form.get('postal_code',''), 'country':country}}
     if cfg['mode'] == 'production' and cfg.get('controlled_test') and items != {'paperback': 1}:
         raise ValueError('This verification checkout permits one paperback.')
@@ -343,7 +349,9 @@ def submit_cart(cfg, items):
                 county = current_app.config.get('COOKBOOK_CONTROLLED_FL_COUNTY', '').strip()
                 if state != 'FL' or not county or quote.get('jurisdiction') != county + ', FL':
                     raise production_tax.TaxUnavailable('Verification destination is not approved')
-            elif state != 'FL' or cfg.get('public_county') != 'Miami-Dade' or quote.get('jurisdiction') != cfg['public_county'] + ', FL':
+            elif state == 'FL' and not (cfg.get('public_county') == 'ALL' and quote.get('jurisdiction','').endswith(', FL')) and (cfg.get('public_county') != 'Miami-Dade' or quote.get('jurisdiction') != cfg['public_county'] + ', FL'):
+                raise production_tax.TaxUnavailable('Public preorder destination is not approved')
+            elif state != 'FL' and (state not in PUBLIC_NO_SALES_TAX_STATES or quote.get('jurisdiction') != state):
                 raise production_tax.TaxUnavailable('Public preorder destination is not approved')
         else:
             quote = sandbox_tax.quote(order['address'], order['subtotal_cents'], order['shipping_cents'], reference_path=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_DB_PATH',''), reference_path_2026=current_app.config.get('FLORIDA_ADDRESS_REFERENCE_2026_DB_PATH',''), preorder_rate_year=2027)
@@ -351,7 +359,7 @@ def submit_cart(cfg, items):
     except (sandbox_tax.TaxUnavailable, production_tax.TaxUnavailable, ValueError, sqlite3.Error):
         store.cancel_unissued(cfg['database'],order['id'])
         if cfg['mode'] == 'production':
-            flash('We could not confirm an eligible Miami-Dade County address and tax. Please check your address or contact us for help.', 'error')
+            flash('We could not confirm an eligible delivery address and tax. Please check your address or contact us for help.', 'error')
         elif state == 'FL':
             flash('We could not calculate a reliable sandbox tax quote for this address. Enter the complete street address, including its direction and street type (such as Court or Avenue), and check the city and ZIP. Contact us if it still does not match.', 'error')
         else:
