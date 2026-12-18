@@ -19,7 +19,7 @@ def public_marker(token):
 def translate(value):
     value = value.replace(UPSTREAM_ORIGIN + UPSTREAM_PREFIX + PUBLIC_PATH.rstrip('/'), PUBLIC_PATH.rstrip('/'))
     value = value.replace(UPSTREAM_PREFIX + PUBLIC_PATH.rstrip('/'), PUBLIC_PATH.rstrip('/'))
-    return value.replace(UPSTREAM_PREFIX + '/', '/')
+    return value.replace(UPSTREAM_PREFIX + '/', '/').replace(UPSTREAM_ORIGIN, 'https://jsmcoop.com')
 
 
 @bp.route(PUBLIC_PATH, defaults={'step': ''}, methods=['GET', 'POST'])
@@ -59,7 +59,10 @@ def checkout(step):
     if 'Location' in upstream.headers:
         response.headers['Location'] = translate(upstream.headers['Location'])
     if 'text/html' in upstream.headers.get('Content-Type',''):
-        response.set_data(translate(upstream.content.decode('utf-8')).encode('utf-8'))
+        html = translate(upstream.content.decode('utf-8'))
+        html = html.replace('/static/js/preorder.js?v=2', '/static/js/preorder.js?v=3')
+        html = html.replace('/static/css/preorder.css?v=2', '/static/css/preorder.css?v=3')
+        response.set_data(html.encode('utf-8'))
     for cookie in upstream.raw.headers.getlist('Set-Cookie'):
         response.headers.add('Set-Cookie', cookie.replace('Path=/cookbook-order/', 'Path=' + PUBLIC_PATH))
     response.headers['Cache-Control'] = 'no-store'
