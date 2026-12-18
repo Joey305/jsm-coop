@@ -268,6 +268,10 @@ def complete():
 @bp.route('/books/diabetic-diets-2027/preorder/cancelled/', methods=['GET','POST'])
 def cancelled():
     cfg=settings()
+    if request.method == 'GET' and (not ready(cfg) or not session.get('cookbook_order_id')):
+        response = current_app.make_response(render_template('cookbook_preorder_cancelled_fallback.html'))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
     if not ready(cfg): abort(503)
     order=owned_order(cfg)
     if order['status'] in ('paid','shipped'):

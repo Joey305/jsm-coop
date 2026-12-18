@@ -1,0 +1,12 @@
+{% extends 'base.html' %}
+{% block title %}Checkout not completed · JSM Cooperative{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/preorder.css') }}">
+<main class="po-wrap">
+  <a class="po-back" href="/books/diabetic-diets-2027/">← Back to the cookbook</a>
+  <h1>You've returned from checkout.</h1>
+  <p>We couldn't confirm the status of your checkout on this page. If you didn't finish placing your order, you can return to the cookbook and try again when you're ready.</p>
+  <p>If you completed a payment or aren't sure about its status, please check your PayPal activity and <a href="/contact">contact us</a> before trying again. We'll be happy to help.</p>
+  <p><a href="/books/diabetic-diets-2027/">Explore Diabetic Diets 2027 →</a></p>
+</main>
+{% endblock %}
