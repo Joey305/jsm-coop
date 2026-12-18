@@ -66,6 +66,8 @@ for key in ("COOKBOOK_PREORDER_MODE", "COOKBOOK_PREORDER_DATABASE_URL", "COOKBOO
     app.config[key] = os.getenv(key, "")
 app.config["COOKBOOK_SHIPPING_WINDOW"] = os.getenv("COOKBOOK_SHIPPING_WINDOW", "January 19–31, 2027")
 app.config["COOKBOOK_US_SHIPPING_CENTS"] = os.getenv("COOKBOOK_US_SHIPPING_CENTS", "795")
+from public_checkout_proxy import bp as public_checkout_blueprint
+app.register_blueprint(public_checkout_blueprint)
 from cookbook_preorders import bp as cookbook_preorders_blueprint
 app.register_blueprint(cookbook_preorders_blueprint)
 
