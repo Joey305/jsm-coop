@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}All Books | JSM Cooperative{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/cookbooks.css') }}">
+<div class="cookbook-page">
+  <section class="cb-index-hero"><div class="cb-wrap"><p class="cb-kicker">THE JSM COOPERATIVE BOOKSHELF</p><h1>Stories and ideas<br><em>for everyday life.</em></h1><p>Discover mission-driven fiction and practical cookbooks from our growing collection.</p><a class="cb-btn cb-btn-primary" href="#fiction">Explore our books <span aria-hidden="true">↓</span></a></div></section>
+  <section class="cb-wrap cb-catalog" id="fiction"><div class="cb-section-head"><div><p class="cb-kicker">FICTION / MYSTERY</p><h2>A mystery in <em>A Coruña.</em></h2></div><p>Follow private investigator Pepe Miguel into a dangerous case.</p></div>
+    <div class="cb-catalog-grid"><article class="cb-catalog-card"><a class="cb-catalog-cover" href="{{ url_for('book') }}"><img src="{{ url_for('static', filename='images/BOOK3D.webp') }}" alt="The Man in the Ball Cap book cover" loading="lazy"></a><div class="cb-catalog-copy"><p class="cb-kicker">FICTION / MYSTERY</p><h3>The Man in the Ball Cap</h3><p>Secrets, occult rituals, and a case that grows darker with every clue.</p><a class="cb-text-link" href="{{ url_for('book') }}">Explore the novel <span aria-hidden="true">↗</span></a></div></article></div>
+  </section>
+  <section class="cb-wrap cb-catalog" id="cookbooks"><div class="cb-section-head"><div><p class="cb-kicker">MEMOVELA COOKBOOKS</p><h2>Good food for <em>real life.</em></h2></div><p>Recipes, nutrition information, and inspiration for everyday meals.</p></div>
+    <div class="cb-catalog-grid">{% for book in books %}<article class="cb-catalog-card"><a class="cb-catalog-cover" href="{{ url_for('cookbook_detail', slug=book.slug) }}"><img src="{{ url_for('static', filename=book.cover) }}" alt="{{ book.title }}, {{ book.edition }} cover" loading="lazy"></a><div class="cb-catalog-copy"><p class="cb-kicker">MEMOVELA COOKBOOKS / {{ book.edition|upper }}</p><h3>{{ book.title }}</h3><p>{{ book.subtitle }}.</p><a class="cb-text-link" href="{{ url_for('cookbook_detail', slug=book.slug) }}">Explore the cookbook <span aria-hidden="true">↗</span></a></div></article>{% endfor %}</div><p><a class="cb-text-link" href="{{ url_for('cookbook_catalog') }}">View the cookbook collection <span aria-hidden="true">↗</span></a></p>
+  </section>
+</div>
+{% endblock %}

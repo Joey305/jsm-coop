@@ -486,7 +486,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   {% if not reduced_nav|default(false) and not request.path.startswith('/admin') %}
-  {% set primary_navigation = [('Home', 'home'), ('Signed Book', 'book_signed'), ('Cookbooks', 'cookbook_catalog'), ('Newsletter', 'newsletter_page'), ('Blogs', 'blogs'), ('Our Team', 'team')] %}
+  {% set primary_navigation = [('Home', 'home'), ('Signed Book', 'book_signed'), ('Books', 'books_catalog'), ('Cookbooks', 'cookbook_catalog'), ('Newsletter', 'newsletter_page'), ('Blogs', 'blogs'), ('Our Team', 'team')] %}
   <header class="site-header" data-header>
     <div class="container header-inner">
       
@@ -633,6 +633,7 @@
     'direct_book_checkout_success',
     'direct_book_checkout_cancel',
     'cookbook_catalog',
+    'books_catalog',
     'cookbook_detail',
   ] %}
   {% if request.endpoint
@@ -752,6 +753,7 @@
               Shop Our Books
             </button>
           </li>
+          <li><a href="{{ url_for('books_catalog') }}">All Books</a></li>
           <li><a href="{{ url_for('cookbook_catalog') }}">Cookbooks</a></li>
           <li><a href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}">Diabetic Diets Cookbook</a></li>
           <li><a href="{{ url_for('newsletter_page') }}">Newsletter</a></li>

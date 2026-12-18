@@ -807,6 +807,7 @@ def public_sitemap_routes():
         ("home", {}),
         ("about", {}),
         ("book", {}),
+        ("books_catalog", {}),
         ("cookbook_catalog", {}),
         *[("cookbook_detail", {"slug": book["slug"]}) for book in COOKBOOKS],
         ("blogs", {}),
@@ -3385,6 +3386,11 @@ def book():
 
 
 @app.route("/books/")
+def books_catalog():
+    return render_public_template("books_catalog.html", "books_catalog", books=COOKBOOKS, meta={"title": "All Books | JSM Cooperative", "description": "Explore fiction and MemoVela cookbooks from JSM Cooperative."})
+
+
+@app.route("/cookbooks/")
 def cookbook_catalog():
     return render_public_template("cookbook_catalog.html", "cookbook_catalog", books=COOKBOOKS, site_label="JSM Cooperative", site_kind="jsm", meta={"title": "Cookbook Collection | JSM Cooperative", "description": "Explore the MemoVela cookbook collection, published by JSM Cooperative in collaboration with Mindful Diabetes Inc."})
 
