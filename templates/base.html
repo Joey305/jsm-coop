@@ -38,7 +38,7 @@
   
 
   <link rel="icon" href="{{ url_for('static', filename='images/Logo.png') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=2) }}">
   <script type="application/ld+json">{{ organization_schema | tojson }}</script>
   {% if structured_data is defined %}
     {% for schema in structured_data %}
@@ -364,6 +364,7 @@
 
     .mini-newsletter {
       display: flex;
+      flex-direction: column;
       gap: 0.6rem;
       margin-top: 1rem;
     }
@@ -486,7 +487,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   {% if not reduced_nav|default(false) and not request.path.startswith('/admin') %}
-  {% set primary_navigation = [('Home', 'home'), ('Signed Book', 'book_signed'), ('Books', 'books_catalog'), ('Cookbooks', 'cookbook_catalog'), ('Newsletter', 'newsletter_page'), ('Blogs', 'blogs'), ('Our Team', 'team')] %}
+  {% set primary_navigation = [('Home', 'home'), ('Books', 'books_catalog'), ('Cookbooks', 'cookbook_catalog'), ('Newsletter', 'newsletter_page'), ('Blogs', 'blogs'), ('Our Team', 'team')] %}
   <header class="site-header" data-header>
     <div class="container header-inner">
       
@@ -582,7 +583,7 @@
           data-analytics-event="book_preview_click"
           data-cta-location="mobile_menu"
         >
-          Read Preview
+          Read
         </a>
 
         <button
@@ -593,7 +594,7 @@
           aria-haspopup="dialog"
           aria-controls="purchase-modal"
         >
-          Buy The Book
+          Buy
         </button>
 
         <a
@@ -721,15 +722,6 @@
         <h3>Explore</h3>
 
         <ul class="footer-links">
-          <li>
-            <a
-              href="{{ url_for('novel_subscription') }}"
-              data-analytics-event="camino_subscription_click"
-              data-cta-location="footer_explore"
-            >
-              Novel Subscription
-            </a>
-          </li>
           <li>
             <a
               href="{{ url_for('book') }}#preview"

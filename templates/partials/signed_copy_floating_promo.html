@@ -16,12 +16,12 @@
   <div class="signed-promo-media">
     <picture>
       <source
-        srcset="{{ url_for('static', filename=signed_book_images.mockup.webp) }}"
+        srcset="{{ url_for('static', filename='images/BOOK3D.webp') }}"
         type="image/webp"
       >
       <img
-        src="{{ url_for('static', filename=signed_book_images.mockup.src) }}"
-        alt="{{ signed_book_images.mockup.alt }}"
+        src="{{ url_for('static', filename='images/BOOK3D.png') }}"
+        alt="The Man in the Ball Cap book cover"
         width="{{ signed_book_images.mockup.width }}"
         height="{{ signed_book_images.mockup.height }}"
         loading="lazy"

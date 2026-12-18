@@ -523,7 +523,7 @@
         </div>
 
         <div class="hero-actions">
-          <a class="btn btn-primary" href="#paypal-section-camino" data-analytics-event="camino_subscription_click" data-cta-location="camino_hero">Start Your Camino Subscription</a>
+          <a class="btn btn-primary" href="#paypal-section-camino" data-analytics-event="camino_subscription_click" data-cta-location="camino_hero">Start $20/mo Subscription</a>
 
           <button
             type="button"
@@ -533,7 +533,7 @@
             aria-haspopup="dialog"
             aria-controls="purchase-modal"
           >
-            Buy The Book First
+            Shop the Novel
           </button>
 
           <a class="btn btn-donate" href="{{ url_for('donate') }}" data-analytics-event="donation_click" data-cta-location="camino_hero">Donate Instead</a>
@@ -559,18 +559,7 @@
 
       <div class="camino-hero-panel reveal delay-1">
         <div class="camino-showcase">
-          <div class="camino-book-card" aria-label="The Man in the Ball Cap book showcase">
-            <div class="camino-book-mark">JSM</div>
-            <div class="camino-signed-badge">SIGNED COPY</div>
-
-            <span class="book-small">The Man in the</span>
-            <strong>Ball Cap</strong>
-            <em>Debut Novel · JSM Cooperative</em>
-            <p>
-              A story of memory, mystery, place, and purpose — now part of a reader-powered
-              campaign for community impact.
-            </p>
-          </div>
+          <img src="{{ url_for('static', filename='images/BOOK3D.webp') }}" alt="The Man in the Ball Cap book cover" style="display:block;max-width:min(100%,360px);max-height:440px;object-fit:contain;margin:auto">
         </div>
       </div>
     </div>
@@ -659,7 +648,7 @@
         <p class="eyebrow">Why It Matters</p>
         <h2>Storytelling becomes solidarity when readers move together.</h2>
         <p>
-          The Camino subscription turns one book into a shared journey: a recurring way to support
+          The Camino subscription brings readers together through gifting: a recurring way to support
           the mission, gift stories to others, and help fund nonprofit-aligned impact.
         </p>
       </div>
@@ -735,7 +724,7 @@
           aria-haspopup="dialog"
           aria-controls="purchase-modal"
         >
-          Buy The Book
+          Shop Our Books
         </button>
 
         <a class="btn btn-donate" href="{{ url_for('donate') }}" data-analytics-event="donation_click" data-cta-location="camino_final">Donate</a>
