@@ -11,7 +11,16 @@
       <p class="cb-kicker">MemoVela Cookbooks &nbsp; / &nbsp; {{ book.edition }}</p>
       <h1>A cookbook<br>for <em>real life.</em></h1>
       <p class="cb-lede">Meet <strong>{{ book.title }}</strong>: 175 delicious recipes for balanced everyday eating, made for real kitchens and the people around your table.</p>
-      <div class="cb-actions"><a class="cb-btn cb-btn-primary" href="#editions">Choose your edition <span aria-hidden="true">↓</span></a><a class="cb-btn cb-btn-outline" href="#inside">Take a look inside <span aria-hidden="true">↓</span></a></div>
+      <div class="cb-actions">
+        {% if site_kind == 'jsm' and config.COOKBOOK_PUBLIC_CHECKOUT_ENABLED %}
+        <a class="cb-btn cb-btn-primary" href="/books/diabetic-diets-2027/preorder/?format=paperback">Preorder paperback · $32.99</a>
+        <a class="cb-btn cb-btn-primary" href="/books/diabetic-diets-2027/preorder/?format=hardcover">Preorder hardcover · $44.99</a>
+        {% endif %}
+        {% if book.kindle_url %}<a class="cb-btn cb-btn-outline" href="{{ book.kindle_url }}" target="_blank" rel="noopener noreferrer">Buy Kindle on Amazon <span aria-hidden="true">↗</span></a>{% endif %}
+        <a class="cb-btn cb-btn-outline" href="#editions">Compare editions <span aria-hidden="true">↓</span></a>
+        <a class="cb-btn cb-btn-outline" href="#inside">Take a look inside <span aria-hidden="true">↓</span></a>
+      </div>
+      {% if site_kind == 'jsm' and config.COOKBOOK_PUBLIC_CHECKOUT_ENABLED %}<p class="cb-micro">Print preorders ship January 19–31, 2027. Shipping is $7.95, or free on merchandise orders of $80 or more.</p>{% endif %}
       <p class="cb-micro">Published by JSM Cooperative · Created in collaboration with Mindful Diabetes Inc.</p>
     </div>
     <div class="cb-cover-stage"><div class="cb-orbit" aria-hidden="true"></div><span class="cb-stamp">A COOKBOOK<br>WITH PURPOSE <b>✳</b></span><div class="cb-book"><img src="{{ url_for('static', filename=book.cover) }}" alt="MemoVela Cookbooks: Diabetic Diets, 2027 Edition book cover" width="1000" height="1333"></div><span class="cb-cover-caption">THE 2027 COLLECTION <span>01 / 01</span></span></div>
