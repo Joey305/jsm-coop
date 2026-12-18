@@ -605,9 +605,9 @@
 
       {% if subscription_cta %}
         <aside class="blog-subscription-cta reveal" aria-labelledby="blog-subscription-title">
-          <p class="blog-subscription-cta__kicker">{{ subscription_cta['kicker'] }}</p>
-          <h2 id="blog-subscription-title">{{ subscription_cta['title'] }}</h2>
-          <p>{{ subscription_cta['copy'] }}</p>
+          <p class="blog-subscription-cta__kicker">{% if post.slug == 'introducing-diabetic-diets-2027' %}Explore JSM books{% else %}{{ subscription_cta['kicker'] }}{% endif %}</p>
+          <h2 id="blog-subscription-title">{% if post.slug == 'introducing-diabetic-diets-2027' %}There is more to discover.{% else %}{{ subscription_cta['title'] }}{% endif %}</h2>
+          <p>{% if post.slug == 'introducing-diabetic-diets-2027' %}Explore the cookbook or learn about the novel subscription: receive a signed copy of The Man in the Ball Cap in the first month and choose someone to receive a signed copy each month after.{% else %}{{ subscription_cta['copy'] }}{% endif %}</p>
           <div class="blog-subscription-cta__actions">
             <a
               class="article-btn article-btn-gold"

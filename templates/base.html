@@ -640,6 +640,7 @@
     and request.endpoint not in signed_promo_suppressed_endpoints
     and not request.endpoint.startswith('admin_')
     and not request.endpoint.startswith('cookbook_preorders.')
+    and not (request.endpoint in ['blog_detail', 'blog_article'] and request.view_args and request.view_args.get('slug') == 'introducing-diabetic-diets-2027')
   %}
     {% include "partials/signed_copy_floating_promo.html" %}
   {% endif %}
