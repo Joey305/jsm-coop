@@ -38,7 +38,7 @@
   
 
   <link rel="icon" href="{{ url_for('static', filename='images/Logo.png') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=2) }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css', v=3) }}">
   <script type="application/ld+json">{{ organization_schema | tojson }}</script>
   {% if structured_data is defined %}
     {% for schema in structured_data %}
@@ -786,7 +786,7 @@
             data-cta-location="footer"
           >
             <input type="email" name="email" placeholder="you@example.com" aria-label="Email address" required>
-            <button type="submit">Subscribe</button>
+            <button type="submit">Subscribe to Newsletter</button>
           </form>
         </div>
       </section>

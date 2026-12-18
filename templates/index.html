@@ -1098,7 +1098,7 @@
   .home-offering p{color:#cbd5e1;line-height:1.65}.home-offering .eyebrow{color:#6df4d8;font-size:.75rem;letter-spacing:.1em}
   .home-offering-links{display:flex;gap:.75rem 1rem;flex-wrap:wrap;margin-top:1rem}.home-offering-links a{color:#7ff5dc;font-weight:800;text-decoration:underline;text-underline-offset:.25em}
   .home-cookbook-preview{display:grid;grid-template-columns:minmax(0,.75fr) minmax(0,1.25fr);gap:2rem;align-items:center}.home-cookbook-preview img{display:block;width:100%;max-width:380px;border-radius:.9rem;box-shadow:0 20px 50px rgba(0,0,0,.35)}
-  .book-showcase-art{display:flex;align-items:center;justify-content:center;gap:.5rem}.book-showcase-art picture{flex:0 1 62%;min-width:0}.book-showcase-art .book-showcase-img{max-height:300px}.book-showcase-cookbook{width:32%;max-height:255px;object-fit:contain;filter:drop-shadow(0 16px 22px rgba(0,0,0,.4))}.home-blog-card img.home-blog-contain{object-fit:contain;background:#162a26}
+  .book-showcase-art{display:flex;align-items:center;justify-content:center;gap:.5rem;padding-top:2.5rem}.book-showcase-art picture{flex:0 1 62%;min-width:0}.book-showcase-art .book-showcase-img{max-height:300px}.book-showcase-cookbook{width:32%;max-height:255px;object-fit:contain;filter:drop-shadow(0 16px 22px rgba(0,0,0,.4))}.home-blog-card img.home-blog-contain{object-fit:contain;background:#162a26}.home-blog-card>a{display:block;overflow:hidden}.home-final-cta{overflow:hidden}
   @media(max-width:800px){.home-offerings-grid,.home-cookbook-preview{grid-template-columns:1fr}.home-offering{grid-template-columns:minmax(95px,.6fr) 1fr}.home-cookbook-preview img{max-width:300px}}
   @media(max-width:460px){.home-offering{grid-template-columns:1fr}.home-offering img{max-height:190px}}
 </style>
@@ -1163,15 +1163,15 @@
           </picture><img class="book-showcase-cookbook" src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt="Diabetic Diets 2027 cookbook cover"></div>
 
           <div class="book-showcase-copy">
-            <h2>The Man in the Ball Cap</h2>
+            <h2>Stories and recipes for everyday life.</h2>
             <p>
-              Pepe Miguel follows a case through A Coruña that grows darker with every clue.
+              Explore <em>The Man in the Ball Cap</em> and <em>Diabetic Diets — 2027 Edition</em>.
             </p>
 
             <div class="home-hero-actions book-showcase-actions">
-              <a class="btn btn-primary" href="{{ url_for('book') }}#preview" data-analytics-event="book_preview_click" data-cta-location="home_book_card">Read Preview</a>
+              <a class="btn btn-primary" href="{{ url_for('book') }}">Explore the Novel</a>
 
-              <a class="btn btn-ghost" href="{{ url_for('book_signed') }}">Signed Edition</a>
+              <a class="btn btn-ghost" href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}">Explore the Cookbook</a>
             </div>
           </div>
         </div>

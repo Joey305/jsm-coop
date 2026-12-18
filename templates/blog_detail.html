@@ -93,6 +93,7 @@
     object-fit: cover;
     display: block;
   }
+  .blog-cover-wrap.cookbook-cover img { object-fit: contain; }
 
   .blog-detail-shell {
     display: grid;
@@ -580,7 +581,7 @@
       {% endif %}
 
       {% if post.cover %}
-        <div class="blog-cover-wrap">
+        <div class="blog-cover-wrap{% if post.slug == 'introducing-diabetic-diets-2027' %} cookbook-cover{% endif %}">
           <picture>
             {% if post.cover_webp %}
               <source srcset="{{ post.cover_webp }}" type="image/webp">

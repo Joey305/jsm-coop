@@ -2302,3 +2302,5 @@ body.purchase-modal-open {
 .purchase-modal-panel{padding:1.35rem;max-height:min(92dvh,760px);scrollbar-width:thin;scrollbar-color:#60b6a9 #111827}
 .purchase-modal-copy{margin:.6rem 0 .8rem;line-height:1.45}.purchase-options{gap:.55rem}.purchase-option-card{padding:.65rem .8rem;border-radius:14px}.purchase-option-icon{width:2.4rem;height:2.4rem;border-radius:12px;font-size:1rem}
 .purchase-modal-panel::-webkit-scrollbar{width:8px}.purchase-modal-panel::-webkit-scrollbar-thumb{background:#60b6a9;border-radius:8px}.purchase-modal-panel::-webkit-scrollbar-track{background:#111827}
+.signed-promo,.signed-promo.is-visible{z-index:30}
+.reveal,.reveal.in-view{opacity:1;transform:none}
