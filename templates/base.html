@@ -486,6 +486,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
 
   {% if not reduced_nav|default(false) and not request.path.startswith('/admin') %}
+  {% set primary_navigation = [('Home', 'home'), ('Signed Book', 'book_signed'), ('Cookbooks', 'cookbook_catalog'), ('Newsletter', 'newsletter_page'), ('Blogs', 'blogs'), ('Our Team', 'team')] %}
   <header class="site-header" data-header>
     <div class="container header-inner">
       
@@ -505,7 +506,7 @@
       <nav class="desktop-nav" aria-label="Primary navigation">
         {% set hidden_header_endpoints = ['contact', 'chapter_readings', 'novel_subscription', 'donate'] %}
 
-        {% for label, endpoint in nav_items %}
+        {% for label, endpoint in primary_navigation %}
           {% if endpoint not in hidden_header_endpoints %}
             <a href="{{ url_for(endpoint) }}" {% if request.endpoint == endpoint %}class="active"{% endif %}>
               {{ label }}
@@ -562,7 +563,7 @@
       <nav class="mobile-nav" aria-label="Mobile navigation">
         {% set hidden_mobile_endpoints = ['contact', 'chapter_readings', 'novel_subscription', 'donate'] %}
 
-        {% for label, endpoint in nav_items %}
+        {% for label, endpoint in primary_navigation %}
           {% if endpoint not in hidden_mobile_endpoints %}
             <a href="{{ url_for(endpoint) }}" {% if request.endpoint == endpoint %}class="active"{% endif %}>
               {{ label }}
@@ -631,10 +632,13 @@
     'direct_book_checkout',
     'direct_book_checkout_success',
     'direct_book_checkout_cancel',
+    'cookbook_catalog',
+    'cookbook_detail',
   ] %}
   {% if request.endpoint
     and request.endpoint not in signed_promo_suppressed_endpoints
     and not request.endpoint.startswith('admin_')
+    and not request.endpoint.startswith('cookbook_preorders.')
   %}
     {% include "partials/signed_copy_floating_promo.html" %}
   {% endif %}
@@ -730,11 +734,11 @@
               data-analytics-event="book_preview_click"
               data-cta-location="footer_explore"
             >
-              Read Book Preview
+              Read The Man in the Ball Cap Preview
             </a>
           </li>
           <li>
-            <a href="{{ url_for('book_signed') }}">Signed Book</a>
+            <a href="{{ url_for('book_signed') }}">Signed The Man in the Ball Cap</a>
           </li>
           <li>
             <button
@@ -745,9 +749,11 @@
               aria-haspopup="dialog"
               aria-controls="purchase-modal"
             >
-              Purchase The Book
+              Shop Our Books
             </button>
           </li>
+          <li><a href="{{ url_for('cookbook_catalog') }}">Cookbooks</a></li>
+          <li><a href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}">Diabetic Diets Cookbook</a></li>
           <li><a href="{{ url_for('newsletter_page') }}">Newsletter</a></li>
           <li><a href="{{ url_for('blogs') }}">Blogs</a></li>
           <li><a href="{{ url_for('a_coruna_things_to_do') }}">Things to Do in A Coruña</a></li>

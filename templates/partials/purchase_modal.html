@@ -18,16 +18,20 @@
       ×
     </button>
 
-    <div class="purchase-modal-kicker">The Man in the Ball Cap</div>
+    <div class="purchase-modal-kicker">JSM Cooperative books</div>
 
-    <h2 id="purchase-modal-title">Choose Where To Buy</h2>
+    <h2 id="purchase-modal-title">Choose Your Book</h2>
 
     <p class="purchase-modal-copy">
-      Pick your preferred bookstore below. Every purchase helps support JSM Cooperative’s
+      Explore the cookbook or choose an edition of our novel. Every purchase helps support JSM Cooperative’s
       storytelling and mission-aligned community work.
     </p>
 
     <div class="purchase-options">
+      <a class="purchase-option-card" href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}#editions">
+        <span class="purchase-option-icon" aria-hidden="true">JSM</span>
+        <span><strong>Diabetic Diets — 2027 Edition</strong><em>Cookbook · Kindle and print editions</em></span>
+      </a>
       {% for retailer in book_retailers %}
         <a
           class="purchase-option-card"
@@ -39,7 +43,7 @@
         >
           <span class="purchase-option-icon" aria-hidden="true">{{ loop.index }}</span>
           <span>
-            <strong>{{ retailer.label }}</strong>
+            <strong>The Man in the Ball Cap · {{ retailer.label }}</strong>
             <em>{{ retailer.edition }}</em>
           </span>
         </a>
@@ -58,14 +62,14 @@
       >
         <span class="purchase-option-icon" aria-hidden="true">JSM</span>
         <span>
-          <strong>Signed direct edition</strong>
+          <strong>The Man in the Ball Cap · signed edition</strong>
           <em>{% if direct_checkout_configured %}{{ signed_book_price_display }} · PayPal checkout{% else %}Coming soon{% endif %}</em>
         </span>
       </a>
     </div>
 
     <div class="purchase-modal-footer">
-      <a href="{{ url_for('book') }}">Learn more about the book</a>
+      <a href="{{ url_for('book') }}">Explore the novel</a>
       <span>·</span>
       <a href="{{ url_for('donate') }}">Support the Co-op</a>
     </div>
