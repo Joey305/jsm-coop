@@ -1091,6 +1091,15 @@
 }
 
 
+  .home-offerings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1.25rem}
+  .home-offering{display:grid;grid-template-columns:minmax(110px, .72fr) 1.3fr;gap:1.3rem;align-items:center;padding:clamp(1.2rem,2.8vw,2rem);border:1px solid rgba(105,226,205,.28);border-radius:1.2rem;background:linear-gradient(145deg,#112c30,#091322);box-shadow:0 22px 55px rgba(0,0,0,.2)}
+  .home-offering img{display:block;width:100%;max-height:260px;object-fit:contain;border-radius:.35rem}
+  .home-offering h3{color:#fff;font-size:clamp(1.35rem,2vw,1.8rem);line-height:1.15;margin:.4rem 0 .8rem}
+  .home-offering p{color:#cbd5e1;line-height:1.65}.home-offering .eyebrow{color:#6df4d8;font-size:.75rem;letter-spacing:.1em}
+  .home-offering-links{display:flex;gap:.75rem 1rem;flex-wrap:wrap;margin-top:1rem}.home-offering-links a{color:#7ff5dc;font-weight:800;text-decoration:underline;text-underline-offset:.25em}
+  .home-cookbook-preview{display:grid;grid-template-columns:minmax(0,.75fr) minmax(0,1.25fr);gap:2rem;align-items:center}.home-cookbook-preview img{display:block;width:100%;max-width:380px;border-radius:.9rem;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+  @media(max-width:800px){.home-offerings-grid,.home-cookbook-preview{grid-template-columns:1fr}.home-offering{grid-template-columns:minmax(95px,.6fr) 1fr}.home-cookbook-preview img{max-width:300px}}
+  @media(max-width:460px){.home-offering{grid-template-columns:1fr}.home-offering img{max-height:190px}}
 </style>
 {% endblock %}
 
@@ -1107,28 +1116,28 @@
         <div class="home-kicker">JSM Cooperative Corporation · #JOINTHECAMINO</div>
 
         <h1>
-          Stories that fund
-          <span class="home-gradient-text">a better world.</span>
+          Books for life,
+          <span class="home-gradient-text">stories for good.</span>
         </h1>
 
         <p class="home-hero-lede">
-          JSM Cooperative begins with <em>The Man in the Ball Cap</em>, a dark mystery set in
-          A Coruña, Spain. Follow private investigator Pepe Miguel as a dangerous case leads
-          into secrets, occult rituals, and a race to stop the next killing.
+          JSM Cooperative publishes mission-driven fiction and practical community cookbooks.
+          Explore a mystery set in A Coruña or find inspiration for everyday meals—each book
+          connects readers with our community and mission.
         </p>
 
         <div class="home-hero-actions">
-          <a class="btn btn-primary" href="{{ url_for('book') }}">Explore the Book</a>
-          {{ book_ui.signed_copy_button('Order a Signed Copy', 'home_hero', 'btn btn-buy') }}
+          <a class="btn btn-primary" href="#our-books">Explore Our Books</a>
+          <a class="btn btn-buy" href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}">Explore the Cookbook</a>
         </div>
 
         <div class="home-hero-secondary-actions" aria-label="Secondary book actions">
-          <a href="{{ url_for('book') }}#preview" data-analytics-event="book_preview_click" data-cta-location="home_hero_secondary">Read Preview</a>
+          <a href="{{ url_for('book') }}#preview" data-analytics-event="book_preview_click" data-cta-location="home_hero_secondary">Read the Novel Preview</a>
           <a href="{{ url_for('donate') }}">Support JSM</a>
         </div>
 
         <div class="home-proof-row">
-          <span>📚 Debut novel</span>
+          <span>📚 Fiction &amp; cookbooks</span>
           <span>💙 Nonprofit-aligned impact</span>
           <span>🌎 SDG-minded mission</span>
           <span>🚶 Reader-powered Camino</span>
@@ -1169,7 +1178,21 @@
     </div>
   </section>
 
-
+  <section class="section home-section-shell" id="our-books">
+    <div class="container section-heading home-section-heading reveal"><p class="eyebrow">Our books</p><h2>Two ways to connect.</h2><p>Get lost in a mystery or find something delicious to make today.</p></div>
+    <div class="container home-offerings-grid">
+      <article class="home-offering reveal">
+        <img src="{{ url_for('static', filename='images/BOOK3D.webp') }}" alt="The Man in the Ball Cap book cover" loading="lazy">
+        <div><p class="eyebrow">Fiction / Mystery</p><h3>The Man in the Ball Cap</h3><p>In A Coruña, investigator Pepe Miguel follows a dangerous case through secrets and unsettling clues.</p>
+          <div class="home-offering-links"><a href="{{ url_for('book') }}">Explore the novel</a><a href="{{ url_for('book_signed') }}">Signed copy</a><a href="{{ url_for('book') }}#preview">Kindle preview</a></div></div>
+      </article>
+      <article class="home-offering reveal delay-1">
+        <img src="{{ url_for('static', filename='images/cookbooks/diabetic-diets-cover.webp') }}" alt="Diabetic Diets 2027 cookbook cover" loading="lazy">
+        <div><p class="eyebrow">MemoVela Cookbooks</p><h3>Diabetic Diets — 2027 Edition</h3><p>Explore 175 recipes with nutrition information per serving and connections to the MemoVela companion app.</p>
+          <div class="home-offering-links"><a href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}">Explore the cookbook</a><a href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}#inside">Look inside</a><a href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}#editions">Choose your edition</a></div></div>
+      </article>
+    </div>
+  </section>
 
   <section class="home-brand-bridge" aria-label="JSM Cooperative identity">
     <div class="container">
@@ -1195,7 +1218,7 @@
           <p class="eyebrow">The Cooperative model</p>
 
           <h2 class="home-brand-headline">
-            One story. <br>
+            Many books. <br>
             A growing
             <span class="circle-word">
               <span class="circle-word-text">circle</span>
@@ -1332,7 +1355,7 @@
 
       <aside class="home-panel home-kindle-card reveal delay-1" id="preview">
         <p class="eyebrow">Free Sample</p>
-        <h2>Preview the book.</h2>
+        <h2>Preview the novel.</h2>
         <p>
           Peek inside before purchasing. The Kindle preview below lets visitors read a sample directly
           from Amazon’s official reader.
@@ -1350,6 +1373,13 @@
           </iframe>
         </div>
       </aside>
+    </div>
+  </section>
+
+  <section class="section home-section-shell" aria-labelledby="cookbook-preview-title">
+    <div class="container home-panel home-cookbook-preview reveal">
+      <img src="{{ url_for('static', filename='images/cookbooks/preview-avocado-egg-salad.webp') }}" alt="A preview page for avocado egg salad lettuce cups" loading="lazy">
+      <div><p class="eyebrow">Look inside the cookbook</p><h2 id="cookbook-preview-title">A taste of what's inside.</h2><p>Browse sample recipe pages from <em>Diabetic Diets — 2027 Edition</em>, with ingredients, instructions, and estimated nutrition information.</p><a class="btn btn-primary" href="{{ url_for('cookbook_detail', slug='diabetic-diets-2027') }}#inside">See cookbook previews</a></div>
     </div>
   </section>
 
